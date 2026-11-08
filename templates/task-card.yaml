@@ -1,0 +1,109 @@
+# task_cards/T-NNN.yaml
+# Шаблон карточки задачи. Замените значения; удалите комментарии в
+# рабочих карточках, если они мешают. Карточка — единственный интерфейс
+# между сессиями. Не передавайте контекст через историю чата.
+
+task_id: T-000
+stage: 1                     # крупный этап / стадия
+wave: 1                      # волна параллелизма
+
+# Один наблюдаемый результат. Новые имена (модули, классы, функции,
+# тестовые файлы) называйте явно — иначе карточка не сможет на них
+# сослаться.
+purpose: >-
+  <Что появляется/меняется, для кого, как это заметить.>
+
+# Проверяемое конечное состояние: какие файлы, какие команды, какой exit.
+success_outcome: >-
+  <Созданы X и Y; `pytest tests/test_x.py -q` exit 0; ...>
+
+# Каждый раздел спеки, на котором стоит задача. Без ограничения числа.
+# Якорь должен существовать в документе, который назван в записи.
+governing_requirements:
+  - SPEC.md#2.1
+  - SPEC.md#9
+
+# Файлы, которые надо изменить или прочитать.
+direct_specs:
+  - path/to/module.py
+
+# Правила процесса, которые ограничивают решение.
+architecture_constraints:
+  - AGENTS.md#5
+  - AGENTS.md#7
+
+# Минимально необходимый набор путей для записи.
+allowed_write_paths:
+  - path/to/module.py
+
+# То, что роль трогать не должна.
+forbidden_paths:
+  - tests/**
+  - SPEC.md
+  - AGENTS.md
+
+# Цена ошибки, а не размер diff.
+# T1 — обычная логика; T2 — state/API/данные; T3 — деньги, security,
+# необратимые операции, критические метрики.
+risk_tier: T1
+
+# Конкретные команды и ожидаемый результат. Полный набор:
+# focused, integration, structural.
+verification:
+  - command: pytest tests/test_module.py -q
+    expect: exit 0
+  - command: mypy --strict path/to/module.py
+    expect: exit 0
+
+# true только если задача требует внешнего ресурса: GPU, сервера,
+# production, платного API, реальных данных.
+server_run_required: false
+
+# Пусто быть не может у остальных полей. Здесь — только реальные
+# нерешённые вопросы, если они есть.
+open_decisions: []
+
+# Публичные сигнатуры, которые задача использует или меняет.
+# Формат: 'path::signature'. Приватные помощники не включаются.
+interfaces:
+  - 'path/to/module.py::def f(x: int) -> str'
+  - 'path/to/module.py::class C'
+
+# По каждому пути: что именно меняется.
+expected_changes:
+  path/to/module.py: '<что добавляется/меняется/удаляется>'
+
+# Существующие тесты, которые закрепляют поведение, отменяемое задачей.
+# Каждый должен реально падать на базе; иначе это не expected failure.
+expected_failures:
+  - test: tests/test_old.py::test_old_behaviour
+    reason: '<почему этот тест должен упасть>'
+
+# Что входит и что не входит. Второе важнее первого.
+scope_notes:
+  - 'Входит: ...'
+  - 'Не входит: ...'
+
+# --- Ниже пишет скрипт-компилятор, не модель ---
+claude_revision:
+  revision: '0.1.0 — YYYY-MM-DD'
+  blob: '<git blob hash>'
+agents_revision:
+  revision: '0.1.0 — YYYY-MM-DD'
+  blob: '<git blob hash>'
+base_sha: '<commit sha>'
+
+# Для scripts/harness.py: точная строка **Revision:** из SPEC на base_sha.
+spec_revision: '0.1.0 — YYYY-MM-DD'
+
+# Контекст frozen-context launcher: конкретные tracked-файлы, без glob.
+# Новые/несуществующие файлы описываются в purpose, не перечисляются здесь.
+# Test Worker не получает реализацию или candidate diff.
+context_paths:
+  implementation-worker: [path/to/module.py]
+  test-worker: []
+  explorer: [path/to/module.py]
+  brief: [path/to/module.py]
+  gate-checker: [path/to/module.py]
+  verifier: [path/to/module.py]
+  adversarial-verifier: [path/to/module.py]

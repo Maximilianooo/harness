@@ -1,0 +1,5 @@
+#!/bin/sh
+# Install this file AND hook_policy.py into the same hooks directory.
+set -eu
+HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "${HARNESS_PYTHON:-python}" "$HOOK_DIR/hook_policy.py" pre-commit

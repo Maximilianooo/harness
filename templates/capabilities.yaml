@@ -1,0 +1,88 @@
+# Permission matrix как данные. Исполняется песочницей/хуком, а не
+# просьбой в промпте. Одна запись на роль.
+# Это целевая матрица, не конфигурация native Codex. scripts/harness.py
+# использует более узкий frozen-context режим: все модели read-only,
+# изменения предлагают в JSON, запись отдельно выполняет apply по карточке.
+# Полный адаптер этой матрицы и автоматический controller ещё не реализованы.
+
+roles:
+  orchestrator:
+    read: ["SPEC.md", "AGENTS.md", "model-routing.yaml", "task_cards/**", "sessions/verdicts/**", "sessions/gates/**",
+           "docs/**", "git"]
+    write: ["task_cards/**", "docs/**", "branches", "merges"]
+    deny: ["src/**", "tests/**"]
+    tools: ["read_file", "git", "run_full_suite"]
+    network: false
+    credentials: []
+    max_child_agents: 8
+
+  brief:
+    read: ["SPEC.md", "AGENTS.md", "repo-map"]
+    write: ["task_cards/*.yaml"]
+    deny: ["src/**", "tests/**", "docs/**"]
+    tools: ["read_file", "write_card"]
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  explorer:
+    read: ["repo/**", "docs/**"]
+    write: ["REPORT.md"]          # эфемерный отчёт вне дерева проекта
+    deny: ["src/**", "tests/**"]
+    tools: ["search", "read_file"]
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  implementation-worker:
+    read: ["task_cards/T-NNN.yaml", "src/allowed/**", "packages/contracts/**"]
+    write: ["src/allowed/**"]
+    deny: ["tests/**", "SPEC.md", "AGENTS.md", "migrations/**"]
+    tools: ["read_file", "apply_patch", "run_focused_test"]
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  test-worker:
+    read: ["task_cards/T-NNN.yaml", "tests/**", "packages/contracts/**"]
+    write: ["tests/**"]
+    deny: ["src/**", "SPEC.md", "AGENTS.md"]
+    tools: ["read_file", "apply_patch", "run_focused_test"]
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  # Controller подставляет task_id и candidate_sha до выдачи прав.
+  # Путь отчёта относится к отдельному хранилищу evidence.
+  gate-checker:
+    read: ["SPEC.md", "AGENTS.md", "task_cards/T-NNN.yaml", "candidate-diff",
+           "candidate-files", "baseline-evidence", "verification-commands"]
+    write: ["sessions/gates/{task_id}_{candidate_sha}.md"]
+    deny: ["src/**", "tests/**", "SPEC.md", "AGENTS.md", "task_cards/**",
+           "candidate-branch", "sessions/verdicts/**"]
+    tools: ["read_file", "git_diff", "run_build", "run_focused_test",
+            "run_full_suite", "write_gate_report"]
+    execution_workspace: isolated_candidate_copy
+    tracked_files_read_only: true
+    temporary_artifacts: outside_tracked_paths
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  verifier:
+    read: ["SPEC.md", "AGENTS.md", "candidate-diff", "sessions/verdicts/**"]
+    write: ["sessions/verdicts/**"]
+    deny: ["src/**", "tests/**", "candidate-branch"]
+    tools: ["read_file", "git_diff"]
+    network: false
+    credentials: []
+    max_child_agents: 0
+
+  adversarial-verifier:
+    read: ["SPEC.md", "AGENTS.md", "candidate-diff", "candidate-files"]
+    write: ["sessions/verdicts/**"]
+    deny: ["src/**", "tests/**", "candidate-branch"]
+    tools: ["read_file", "git_diff"]
+    network: false
+    credentials: []
+    max_child_agents: 0

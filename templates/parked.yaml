@@ -1,0 +1,19 @@
+# Parked work. Одна запись на припаркованный элемент.
+# Первый класс терминального состояния, не свалка.
+# Хранится в git, если не содержит конфиденциальных данных.
+
+- task_id: T-NNN
+  title: <короткое название>
+  parked_on: YYYY-MM-DD
+  candidate_sha: <sha или null>
+  blocker: <EXTERNAL_DEPENDENCY | GPU_APPROVAL_PENDING | BASELINE_FAILURE |
+            OWNER_DECISION_REQUIRED | BUDGET_EXCEEDED | ...>
+  detail: >-
+    Что произошло, что уже сделано, почему нельзя продолжать.
+  owner: <кто должен разблокировать>
+  safe_next_action: >-
+    Точное действие, которое безопасно сделать первым.
+  unsafe_to_repeat:
+    - <что нельзя повторять без reconciliation>
+  record: docs/RUNS.md, <дата и заголовок>
+  closed: null                # YYYY-MM-DD — <кто и почему закрыл>

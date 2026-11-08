@@ -1,0 +1,5 @@
+#!/bin/sh
+# Git supplies the exact refs being pushed on stdin.
+set -eu
+HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "${HARNESS_PYTHON:-python}" "$HOOK_DIR/hook_policy.py" pre-push

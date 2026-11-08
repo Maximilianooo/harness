@@ -1,0 +1,69 @@
+# Согласованный стартовый профиль. При переносе проверьте доступность
+# model ID у выбранного провайдера. Качество проверяется evals проекта.
+revision: '0.1.0'
+updated_on: '2026-11-08'
+
+roles:
+  orchestrator:
+    provider: openai
+    model: gpt-6-sol
+    reasoning_effort: high
+  brief:
+    provider: deepseek
+    model: deepseek-flash
+    model_family: DeepSeek-V4.1-Flash
+    thinking: enabled
+    reasoning_effort: high
+  explorer:
+    provider: deepseek
+    model: deepseek-flash
+    model_family: DeepSeek-V4.1-Flash
+    thinking: enabled
+    reasoning_effort: low
+  implementation-worker:
+    provider: deepseek
+    model: deepseek-v4-pro
+    thinking: enabled
+    reasoning_effort: high
+  test-worker:
+    provider: openai
+    model: gpt-6.1-sol
+    reasoning_effort: medium
+    reasoning_effort_by_risk:
+      T3: high
+  gate-checker:
+    provider: openai
+    model: gpt-6-luna
+    reasoning_effort: high
+  verifier:
+    provider: openai
+    model: gpt-6.1-sol
+    reasoning_effort: high
+  adversarial-verifier:
+    provider: openai
+    model: gpt-6-astra
+    reasoning_effort: high
+    run_when: risk_tier == T3
+
+orchestration:
+  parallel_independent_tasks: true
+  admission:
+    - dependencies_satisfied
+    - disjoint_write_boundaries
+    - no_shared_contract_config_migration_or_resource_conflicts
+    - isolated_worktree_per_task
+    - baseline_and_base_sha_recorded
+    - concurrency_and_resource_budgets_available
+  merge: single_owner_serialized
+
+verification:
+  gate_checker_repairs_candidate: false
+  gate_checker_checks: [build, tests, write_boundary, forbidden_paths, task_scope]
+  semantic_verifier_required: true
+  bind_reports_to: [task_id, base_sha, candidate_sha, spec_revision]
+  candidate_change_invalidates_reports: true
+  on_gate_failure: return_to_orchestrator
+
+# Настройки здесь — контракт адаптера, не готовый API request.
+# Не подменять модель молча. Записывать requested model, фактическую
+# версию (если доступна), reasoning, SHA и результаты в evidence.

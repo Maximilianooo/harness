@@ -1,0 +1,37 @@
+__pycache__/
+*.pyc
+.harness-runs/
+
+# Local experiments, generated artifacts and publication scratch space.
+/trials/
+/.publish/
+/runs/
+/output/
+/build/
+/dist/
+*.log
+*.tmp
+*.bak
+
+# Local environments and credentials; provider config templates are tracked.
+.venv/
+venv/
+node_modules/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+.codex/
+.agents/
+.aws/
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Editor and operating-system files.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini

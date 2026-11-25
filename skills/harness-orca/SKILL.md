@@ -9,7 +9,7 @@ description: >-
   for ordinary one-agent coding, and do not replace Orca workers with
   non-Orca subagents.
 metadata:
-  version: "0.8.1"
+  version: "0.8.2"
 ---
 
 # harness-orca
@@ -51,7 +51,7 @@ verifier независимо проверяет тот же кандидат и
 критерию и VERDICT: PASS|REWORK|BLOCKED. Для кандидата без коммита используй
 base SHA, воспроизводимый fingerprint и SHA-256 точного diff или патча.
 
-Owner gate открывается только после PASS verifier для этого кандидата.
+Допуск к owner gate регулирует [Rule #9 (R-21)](../../docs/requirements.md#R-21).
 REWORK или BLOCKED возвращает работу на доработку в пределах rework_limit,
 если причина устранима. При внешнем блокере или исчерпанном лимите
 эскалируй владельцу и оставь приёмку закрытой. Координатор не пишет код
@@ -260,6 +260,16 @@ CANDIDATE POLICY: sha | fingerprint
 REPORT: .harness-orca/reports/<T-ID>-<role>.md
 ```
 
+Для gate-checker, verifier и owner начни spec со строки `ROLE: <роль>`
+или поставь перед ней одну строку `# Название`. Сразу за ROLE запиши
+BASE (полный SHA), CANDIDATE POLICY и точный блок CANDIDATE текущей попытки
+из §8. Для проверяющих добавь REPORT, для owner — GATE_TASK и VERIFY_TASK.
+Каждое поле встречается один раз в непрерывном блоке, без пустых строк.
+После пустой строки можно приложить инструкции, карточку и отчёт writer.
+Допустимы LF и CRLF, после названия можно оставить пустую строку.
+При подготовке gate/verify spec включи в задание формат отчёта из §8:
+дополни пример из шаблона полями привязки и помести решение в тот же блок.
+
 Для изменений кода используй CANDIDATE POLICY: fingerprint. Writer сообщает base_sha, head_sha, Git status, diff_hash, SHA-256 точного diff или патча и манифест untracked-файлов. Политику sha используй для проверки уже существующего коммита.
 
 ## 4. Запуск
@@ -423,14 +433,35 @@ retry — только через `worker-start --retry-of <dispatch>` посл�
 ## 6. Owner decision gate
 
 После зелёного verify создай отдельный Task приёмки (worker для него не
-запускается) и повесь gate на него:
+запускается). В заголовок owner spec внеси GATE_TASK и VERIFY_TASK в формате
+`GATE_TASK: <id>` и `VERIFY_TASK: <id>` из квитанций текущей попытки.
+В заголовках трёх spec укажи одинаковый CANDIDATE и полный BASE. Для
+fingerprint используй формат R-11 со строкой `  status: |-` и списком
+`  untracked:` (без элементов для пустого списка). Обе проверяющие роли
+указывают в отчётах верхнеуровневые ROLE, TASK (нативный ID), RUN, CANDIDATE
+и строку результата по §8. REPORT в spec задаёт путь без кавычек.
 
 ```text
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-owner.md \
   --task-title "T-001 owner acceptance" --json
 
-ORCA orchestration gate-create --environment local \
+```
+
+Из корня worktree кандидата запусти helper из доверенного checkout harness
+(Python 3.11+, requirements.txt). Передавай текущие ID из Orca и выбранный
+исполняемый файл. По [R-21](../../docs/requirements.md#R-21) только exit 0
+и READY разрешают следующий шаг. При иной выдаче или ошибке эскалируй
+и остановись до создания gate, записи решения или публикации.
+
+```text
+python -B <harness>/scripts/acceptance_preflight.py open --orca <ORCA> --run <run_id> --owner <owner_task_id>
+```
+
+Для открытия требуется owner Task в статусе ready или pending без gate. После READY:
+
+```text
+ORCA orchestration gate-create --environment local --run <run_id> \
   --task <owner_task_id> \
   --question "T-001: <outcome>. Принять кандидата? Evidence: <worktree path>/.harness-orca/reports/T-001-verify-1.md" \
   --options '["accept","rework","park"]' --json
@@ -442,6 +473,19 @@ ORCA orchestration gate-create --environment local \
 ORCA orchestration task-update --environment local \
   --id <owner_task_id> --status ready --result "awaiting owner decision"
 ```
+
+При получении accept в чате повтори проверку. Требуется owner Task в статусе blocked
+и единственный pending gate с ожидаемым ID для этого Task в том же Run:
+
+```text
+python -B <harness>/scripts/acceptance_preflight.py accept --orca <ORCA> --run <run_id> --owner <owner_task_id> --gate <gate_id>
+```
+
+Ранний accept эскалируй даже при отсутствии owner Task. После READY запроси
+нативное решение владельца. Сам READY не является квитанцией. При изменении
+попытки, кандидата или gate пересчитай допуск. Helper читает снимок состояния
+и ограничивает предписанный путь координатора. Прямой вызов нативного CLI
+регулируется полномочиями Orca; атомарное принуждение требует поддержки хоста.
 
 Владелец отвечает `gate-resolve --id <gate_id> --resolution "accept"`.
 Координатор не решает gate сам и не запускает worker для owner Task.
@@ -499,6 +543,8 @@ TASK:
 RUN:
 BASE:
 CANDIDATE: sha:<...> | fingerprint block
+GATE_RESULT: PASS|REWORK|BLOCKED
+
 FILES:
 COMMANDS: <команда> -> exit <n>; <stdout/stderr — ссылкой или кратко>
 ACCEPTANCE:
@@ -508,6 +554,11 @@ LIMITATIONS:
 FINDINGS:
 - scenario / invariant / proof / test_that_misses_it
 ```
+
+Строка GATE_RESULT в примере относится к gate-checker. Для verifier на её
+месте запиши `VERDICT: PASS|REWORK|BLOCKED`, для writer пропусти строку.
+Запиши выбранное значение. Все поля привязки и результат идут подряд
+в начале отчёта до пустой строки, команд и цитат.
 
 - `test-worker` пишет `MODE`, список тестов, команду/exit и отдельно
   `BASE BEHAVIOR` для isolated: какие тесты падают на базе и почему это
@@ -535,6 +586,8 @@ FINDINGS:
   `diff_hash = git diff --binary <base> | git hash-object --stdin` и
   манифестом untracked (`git ls-files --others --exclude-standard` +
   `git hash-object` каждого файла).
+  На Windows вычисляй diff_hash через байтовый поток (из корня worktree):
+  `py -3 -c "import subprocess as s,sys; d=s.check_output(['git','diff','--binary',sys.argv[1]]); print(s.check_output(['git','hash-object','--stdin'],input=d).decode().strip())" <base>`.
 - Gate/Verifier пересчитывают identity до сборки/тестов (они могут создать
   untracked-артефакты) и при расхождении ставят `BLOCKED`.
 - Gate проверяет не только tracked diff, но и untracked-пути из манифеста.

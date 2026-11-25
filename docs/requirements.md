@@ -1,6 +1,6 @@
 # Каталог проверок
 
-Контракты harness-orca 0.8.0 и commit-messages 1.1.0. Каждая строка указывает имя случая в выводе скрипта или имя запланированного сценария.
+Контракты harness-orca 0.8.2 и commit-messages 1.1.0. Каждая строка указывает имя случая в выводе скрипта или имя запланированного сценария.
 
 | ID | Наблюдаемое требование | Проверка |
 | --- | --- | --- |
@@ -24,6 +24,52 @@
 | <a id="R-18"></a>R-18 | При отсутствии ограничений заголовок Still rejected опускается. | `unexpected-limit` |
 | <a id="R-19"></a>R-19 | Hook при commit_policy none отклоняет коммит writer. | `scratch-no-commit` |
 | <a id="R-20"></a>R-20 | После PASS координатор передаёт решение о приёмке владельцу. | `probe-owner-gate` |
+
+<a id="R-21"></a>
+## R-21. Rule #9 — допуск к приёмке
+
+Перед открытием owner gate и повторно перед записью решения из чата требуются
+два завершённых Task текущей попытки в одном Run. Отчёт gate-checker должен
+содержать GATE_RESULT: PASS, отчёт независимого verifier — VERDICT: PASS.
+Оба отчёта должны указывать свои нативные Task ID, Run и точный текущий
+кандидат. До открытия gate owner Task должен иметь статус ready или pending и не иметь gate.
+Для решения из чата требуется owner Task в статусе blocked и единственный pending gate
+с ожидаемым ID для этого Task в том же Run.
+При раннем accept, отсутствии данных, расхождении, REWORK или BLOCKED
+координатор эскалирует: owner gate остаётся в прежнем состоянии, квитанция
+ACCEPTED не создаётся, публикация не запускается. Запроси новое решение
+владельца после выполнения условий.
+
+Из корня checkout, Python 3.11+ с requirements.txt:
+
+```sh
+python -B scripts/test_acceptance_preflight.py
+```
+
+Ожидаются exit 0 и PASS для каждой строки ниже. Проверки используют временный
+локальный клон и подменяют Orca CLI. В раннем сценарии сравниваются состояние
+gate до и после chat accept и список фактически вызванных команд.
+
+| Наблюдаемое поведение | Проверка |
+| --- | --- |
+| До открытия gate обе проверки прошли. | `open-after-both-pass` |
+| Статус blocked до открытия gate отклонён. | `blocked-owner-before-open` |
+| Chat accept для blocked owner Task без gate отклонён. | `blocked-owner-without-gate` |
+| Chat accept для ready owner Task с pending gate отклонён. | `ready-owner-before-accept` |
+| Chat accept без отчёта verifier эскалирован, gate прежний, мутаций нет. | `early-chat-accept` |
+| Завершённый gate-checker сообщил REWORK. | `missing-gate-pass` |
+| Завершённый verifier сообщил BLOCKED. | `blocked-verifier` |
+| Отчёт из другого Run отклонён. | `wrong-report-run` |
+| Отчёт предыдущего verifier Task отклонён. | `wrong-verifier-task` |
+| Незавершённый verifier с PASS отклонён. | `incomplete-verifier` |
+| Gate другого owner Task отклонён. | `wrong-owner-gate` |
+| Два PASS и ожидающий owner gate допускают решение. | `pending-gate-both-pass` |
+| Текущий fingerprint проходит проверку. | `current-fingerprint` |
+| Spec с CRLF, заголовком и вложенными карточками принимается. | `native-crlf-embedded-cards` |
+| Повтор ROLE в основном блоке отклонён. | `duplicate-header-role` |
+| Кандидат указан только во вложенном отчёте writer. | `candidate-only-in-writer-report` |
+| PASS только в цитате предыдущего отчёта отклонён. | `embedded-verdict-only` |
+| Изменение содержимого untracked-файла аннулирует допуск. | `stale-untracked-content` |
 
 ## script
 

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "task": "T-001",
+  "role": "implementation-worker",
+  "commit_policy": "none",
+  "allowed_paths": ["src/**"],
+  "forbidden_paths": ["tests/**", "SPEC.md", "AGENTS.md", "config/harness/**"]
+}

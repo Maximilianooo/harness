@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "harness-gate",
+  "name": "Harness Gate",
+  "version": "0.1.0",
+  "description": "Checks local owner approval for team publication.",
+  "engines": {
+    "orca": ">=1.4.272"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    }
+  ],
+  "contributes": {
+    "hooks": [
+      {
+        "event": "terminal.send",
+        "onError": "pass"
+      },
+      {
+        "event": "agent.tool.before",
+        "onError": "pass"
+      }
+    ]
+  }
+}

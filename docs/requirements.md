@@ -33,6 +33,59 @@
 - R-08–R-12 — `bash scripts/test-verdict-format.sh [REPORT EXPECTED]`. EXPECTED — полный SHA или путь к отдельному ожидаемому блоку из templates/task-spec.md протокола. Для fingerprint используйте блок «CANDIDATE: fingerprint» с двумя пробелами отступа, полями base_sha, head_sha, status (многострочная строка YAML через `|-`), diff_hash и списком untracked вида `- путь: хеш`. Блок сравнивается построчно, включая манифест. Форму SHA можно записать как CANDIDATE: sha:…, метаданные candidate из verifier-spec или candidate_sha из templates/verdict.md. Проверяется наличие пункта EVIDENCE вида «- AC1: результат». Содержательную полноту доказательств по всем AC оценивает verifier.
 - R-13–R-18 — `bash scripts/test-pr-body.sh [BODY.md [--known-limitations]]`. Проверяются английские заголовки второго уровня и наличие текста в каждом обязательном разделе. Флаг сообщает проверке о наличии известных ограничений. С ним нужен заполненный Still rejected.
 
+<a id="push-approval"></a>
+## Одобрение публикации
+
+Владелец запускает команду в worktree, из которого будет выполнен push.
+Пример для PowerShell, где `$policy` — полный путь к поставляемому
+`templates/hooks/hook_policy.py` в checkout Maximilianooo/harness:
+
+```powershell
+python -B $policy approve-push example (git rev-parse HEAD) 'Проверил изменения для релиза'
+```
+
+Передайте имя репозитория назначения без суффикса .git и полный SHA
+отправляемой вершины. При force push это новая вершина. При удалении
+локальная вершина нулевая, поэтому берётся прежний SHA удаляемой ссылки
+из stdin Git. Маркер действует в текущем worktree для той же пары repo/SHA
+при повторном push. Путь — `.harness-orca/approvals/push-<repo>-<sha>.granted`
+(имя и hex строчными буквами). UTF-8, одна строка вида
+`2026-11-25T10:32:00Z Проверил изменения`, причина — 1–160 печатных
+символов без крайних пробелов. Для отзыва удалите файл. Локальный
+Git-контроль фиксирует наличие записи, личность её создателя файл не удостоверяет.
+
+`bash scripts/test-approval-push.sh` проверяет следующие случаи без сети.
+
+| Наблюдаемое поведение | Проверка |
+| --- | --- |
+| Team URL на origin требует маркер. | `missing-marker` |
+| URL назначения во втором аргументе требует маркер при другом имени remote. | `pushurl-destination` |
+| SSH URL с портом учитывается. | `ssh-url` |
+| SSH в записи scp учитывается. | `scp-url` |
+| Maximilianooo/harness проходит без маркера. | `personal-repo` |
+| Домен с похожим префиксом проходит. | `exact-host` |
+| Владелец с похожим префиксом проходит. | `exact-owner` |
+| Пустой stdin проходит. | `empty-updates` |
+| Одобрение другой вершины отклоняется. | `wrong-sha` |
+| Одобрение другого repo отклоняется. | `wrong-repo` |
+| Один неодобренный ref блокирует набор. | `multi-ref-missing` |
+| Для отката ветки маркер старой вершины недостаточен. | `force-new-tip` |
+| Удаление без маркера прежней вершины отклоняется. | `delete-old-tip` |
+| Пустой файл отклоняется. | `empty-marker` |
+| Недействительная дата отклоняется. | `bad-date` |
+| Лишняя строка отклоняется. | `multiline-marker` |
+| Диагностика скрывает текст причины. | `reason-redacted` |
+| Маркер helper разрешает push одной вершины. | `valid-marker` |
+| Все одобренные refs проходят вместе. | `multi-ref-approved` |
+| Маркер новой вершины разрешает force push. | `force-approved` |
+| Одобренный прежний SHA разрешает удаление. | `delete-approved` |
+| Маркер в отправляемой истории блокирует push. | `private-history` |
+| Helper отклоняет путь вместо имени. | `invalid-repo` |
+| Helper отклоняет сокращённый SHA. | `short-sha` |
+| Helper отклоняет причину из пробелов. | `empty-reason` |
+| Связанный worktree требует собственного маркера. | `separate-worktree` |
+| Полный 64-значный ID поддерживается. | `sha256-delete` |
+
 ## scratch — запланировано
 
 **scratch-no-commit**. В одноразовом Git-репозитории с установленными хуками и активной политикой writer выставить commit_policy none, подготовить разрешённое изменение и вызвать git commit. Ожидаются ненулевой код и прежний HEAD. Доказательств прогона пока нет.

@@ -1,0 +1,36 @@
+# harness-orca model routing.
+#
+# Copy to .harness-orca/model-routing.yaml and edit for the host. The
+# coordinator MUST pass the selected --agent/--model to every worker-start;
+# otherwise Orca uses one default agent/model for every role.
+#
+# Only Codex and OpenCode Go are used; no Claude subscription is required.
+# OpenCode does not support --effort, so its roles omit effort. Codex roles
+# use high.
+
+coordinator:
+  agent: opencode
+  model: opencode-go/deepseek-v4-pro
+
+implementation-worker:
+  agent: codex
+  model: gpt-6.2-astra
+  effort: high
+
+test-worker:
+  agent: codex
+  model: gpt-6.2-sol
+  effort: high
+
+gate-checker:
+  agent: codex
+  model: gpt-6.1-terra
+  effort: high
+
+verifier:
+  agent: opencode
+  model: opencode-go/gpt-6-luna
+
+adversarial-verifier:
+  agent: opencode
+  model: opencode-go/grok-4.7

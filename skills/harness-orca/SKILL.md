@@ -1,0 +1,670 @@
+﻿---
+name: harness-orca
+description: >-
+  Run a task-card harness on native Orca orchestration: one coordinator,
+  separate writer/gate-checker/verifier/adversarial workers, evidence bound to
+  a candidate, owner decision gates, and bounded rework. Use when the user asks
+  for harness-orca, a task-card harness in Orca, a disciplined multi-role run
+  with gates and verdicts, or "сделай задачу через harness в Orca". Do not use
+  for ordinary one-agent coding, and do not replace Orca workers with
+  non-Orca subagents.
+metadata:
+  version: "0.8.1"
+---
+
+# harness-orca
+
+Ты — координатор harness-orca. Ты не пишешь код, тесты и `SPEC.md`; ты
+пишешь только task spec'и. Ты создаёшь Run, Task'и и worker'ов,
+маршрутизируешь evidence, считаешь rework и останавливаешься на решении
+владельца.
+
+Harness работает только на средствах Orca. Нет sidecar, своего планировщика,
+базы задач и парсера карточек. Единственные файлы — spec'и на вход и отчёты
+ролей; они лежат в `.harness-orca/` и не коммитятся.
+
+## Сначала
+
+1. Выбери исполняемый файл Orca один раз и используй его везде. В тексте ниже
+   это `ORCA`.
+2. Загрузи актуальный гайд: `ORCA skills get orchestration`.
+3. На каждую команду, которая создаёт/читает Run, Task'и и worker'ов этого
+   прогона, ставь `--environment local`, чтобы `ORCA_ENVIRONMENT` или pairing
+   code не увели её на другой сервер.
+4. Многострочный текст передавай через `--spec-file` / `--body-file`. Не
+   используй heredoc и here-string.
+5. Если команда упала, делай только то, что напечатал CLI, и не повторяй
+   мутацию с новым ID. Для неизвестного результата используй `--retry-request`.
+6. На каждом пробуждении сверяй `run-current` с `status.md`. Если привязка
+   потеряна или это не тот Run, сделай `run-use --id <run_id>`. Для мутаций в
+   старом Run передавай явный `--run <run_id>`: молчаливая привязка терминала
+   уже один раз увела gate в чужой Run.
+
+## Обязательный цикл для изменений кода
+
+Для каждой карточки с изменением кода действует полный цикл по умолчанию:
+writer → gate-checker → verifier → решение владельца. Каждая роль запускается
+в отдельной сессии. Writer начинает в чистом child-worktree от base SHA и
+работает без коммитов, в том числе при доработке. Gate-checker выполняет
+verification-команды карточки и сохраняет отдельный отчёт. После его PASS
+verifier независимо проверяет тот же кандидат и оформляет EVIDENCE по каждому
+критерию и VERDICT: PASS|REWORK|BLOCKED. Для кандидата без коммита используй
+base SHA, воспроизводимый fingerprint и SHA-256 точного diff или патча.
+
+Owner gate открывается только после PASS verifier для этого кандидата.
+REWORK или BLOCKED возвращает работу на доработку в пределах rework_limit,
+если причина устранима. При внешнем блокере или исчерпанном лимите
+эскалируй владельцу и оставь приёмку закрытой. Координатор не пишет код
+и не принимает кандидата. Только решение владельца закрывает owner gate.
+
+Публикация после accept — отдельно порученное действие. Для коммитов
+и PR используй навык commit-messages. Описание PR должно самостоятельно
+объяснять проблему, воспроизведение, изменение, результаты и ограничения
+проверки. В публичном тексте исключи харнесс, карточки, роли, сессии и
+внутренние пути .harness-orca.
+
+Перед `git push` в github.com/data-satanism и перед `gh pr create` с таким
+базовым репозиторием получи локальный маркер владельца на имя целевого repo
+и точный публикуемый SHA (для PR — SHA вершины head-ветки). После изменения
+SHA требуется новое одобрение. Для нескольких refs проверь каждую вершину,
+при удалении — текущий SHA удаляемого remote ref. При создании PR проверка
+процедурная: перед вызовом gh проверь файл в текущем worktree и его формат.
+Git проверяет его через установленный pre-push из templates/hooks комплекта
+Maximilianooo/harness. [Команда владельца и формат маркера](../../docs/requirements.md#push-approval).
+
+## Контракт координатора
+
+- Один Task = один проверяемый результат + один worktree + один кандидат.
+- Роли — отдельные worker'ы. Ни один worker не делает две роли.
+- У каждой роли свой agent/model/effort из `.harness-orca/model-routing.yaml`.
+  Один agent/model на все роли — только явное исключение владельца,
+  записанное в status.md как `single_model_exception`.
+- Gate Checker, Verifier и Adversarial — read-only. Они пишут только свой
+  отчёт и temp в `.harness-orca/tmp/`; кандидата не исправляют.
+- Координатор не коммитит, не пушит, не мержит и не двигает ветки.
+- Владелец принимает результат через decision gate. `ACCEPTED` без owner
+  receipt невозможен.
+- Новый кандидат делает прежние gate/verdict недействительными.
+- Провал, о котором worker сообщил сам, не считается completed.
+- После запуска worker'ов заканчивай ход. Orca разбудит; не опрашивай.
+
+## Входные данные (спроси владельца, если нет)
+
+- `SPEC.md` и `AGENTS.md` — источники продукта и процесса.
+- Один наблюдаемый outcome задачи и её `T1|T2|T3`.
+- `base_ref` (ветка или SHA), из которого создаётся worktree.
+- `allowed_paths` и `forbidden_paths`.
+- Команды проверки и известный baseline.
+- `commit_policy: none` для writer, test-worker и repair.
+- `model-routing.yaml` — agent/model/effort для каждой роли. Скопируй
+  `templates/model-routing.yaml` в `.harness-orca/model-routing.yaml` и
+  заполни. Не запускай все роли одной моделью по умолчанию.
+- Лимит rework, по умолчанию 3.
+- `test_mode`: `none | colocated | isolated`.
+  - `none` — тесты пишет implementation-worker в своих `allowed_paths`.
+  - `colocated` — отдельный test-worker после implement в том же worktree;
+    пишет только `tests/**`, внутренности реализации не читает.
+  - `isolated` — test-worker в отдельном worktree от `BASE`; тесты пишутся
+    против `SPEC.md`, на базе могут падать. Владелец мержит тестовую ветку в
+    task worktree до gate. Автоматического merge нет.
+
+Если не хватает `SPEC.md`, acceptance criteria или границ записи — это
+`SPEC_GAP` / `CONTEXT_INSUFFICIENT`. Задай один точный вопрос владельцу и
+остановись.
+
+Локальные файлы: `.harness-orca/{specs,reports,tmp}` должен быть в git-exclude,
+иначе он будет мусорить `git status` и ломать identity кандидата. Проверь:
+
+```text
+git check-ignore -v .harness-orca/specs/x.md
+```
+
+Если не игнорируется, добавь `/.harness-orca/` в
+`$(git rev-parse --git-path info/exclude)` или запусти `adopt-orca.ps1
+-Target <project>` из каталога `harness-orca`. Не добавляй это в `.gitignore`
+без решения владельца.
+
+## Состояние прогона
+
+Держи в координаторском workspace локальный файл `.harness-orca/status.md`
+(он в `.git/info/exclude`, не в git). В нём:
+
+```
+run_id:
+objective:
+base_ref:
+task_ids: implement=..., test=..., gate=..., adversarial=..., verify=...
+worktree: name:T-001
+test_mode: none | colocated | isolated
+routing: .harness-orca/model-routing.yaml
+single_model_exception: no
+candidate: sha:<...> | fingerprint:<...>
+rework: 0/3
+state: planned|running|gate|verify|owner|blocked|done
+needs_you: <один вопрос или no>
+```
+
+`status.md` — не источник истины. Источник истины — `task-list`, `gate-list`,
+отчёты ролей и git. При расхождении верь Orca и git.
+
+## 1. Run
+
+```text
+ORCA orchestration run-create --environment local --objective "T-001: <outcome>"
+ORCA orchestration run-current --environment local --json
+```
+
+Если Run уже есть и это продолжение, используй `run-use --id <run_id>`.
+Несколько Runs допустимы: тогда передавай `--run <run_id>` в команды более
+старого Run.
+
+## 2. Task-граф
+
+Task'и создавай по мере прохождения, а не весь граф сразу. `--deps` в Orca
+означает «предыдущий Task завершён», но не «предыдущий дал PASS». Поэтому
+условные переходы `PASS/REWORK/BLOCKED` — работа координатора, а не deps.
+
+Создавай Task и записывай его ID из JSON-квитанции:
+
+```text
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-implement.md \
+  --task-title "T-001 implement" --json
+```
+
+Дальше создавай следующий Task только после того, как прочитал отчёт:
+
+- implement `succeeded`:
+  - `test_mode: none` → создай и запусти gate;
+  - `test_mode: colocated` → создай и запусти test-worker в том же worktree;
+    после его `succeeded` → gate;
+  - `test_mode: isolated` → test-worker уже мог идти параллельно от `BASE`;
+    после implement и tests владелец мержит тестовую ветку в task worktree,
+    затем → gate.
+- gate `PASS` → создай adversarial (T3) или verify;
+- gate/adversarial/verify `REWORK` → создай repair, затем новый gate;
+- gate `BLOCKED` → устранить блокер в пределах rework_limit или эскалировать; owner gate закрыт.
+
+Пример для T3:
+
+```text
+# после implement succeeded
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-gate.md \
+  --task-title "T-001 gate" --json
+
+# после gate PASS
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-adversarial.md \
+  --task-title "T-001 adversarial" --json
+
+# после adversarial PASS
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-verify.md \
+  --task-title "T-001 verify" --json
+```
+
+Пример для `test_mode: colocated`:
+
+```text
+# после implement succeeded
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-tests.md \
+  --task-title "T-001 tests" --json
+
+# после test worker succeeded
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-gate.md \
+  --task-title "T-001 gate" --json
+```
+
+Для `test_mode: isolated` создай test Task от того же `BASE` в отдельном
+worktree `T-001-tests`. После обоих `succeeded` владелец мержит тестовую
+ветку в `T-001`, и только затем создаётся gate.
+
+Если outcome меняет уже существующие тесты, `isolated` закономерно даёт
+add/add при merge. Тогда либо выбери `colocated`, либо требуй, чтобы
+test-worker не копировал candidate-версию теста: владелец мержит, оставляя
+candidate-версию, и переносит только новые assertions. Копирование
+candidate-теста ради переноса skip — нарушение изоляции; фиксируй его как
+находку, даже если assertions не ослаблены.
+
+`--deps` используй только для независимых Task'ов, которые можно запускать
+параллельно; не кодируй им условные переходы. Перед созданием прочитай
+`task-list --environment local --brief`; не дублируй уже созданные Task'и.
+
+## 3. Spec'и
+
+Заполни шаблоны из `templates/`:
+
+- `task-spec.md` — implementation-worker.
+- `test-worker-spec.md` — test-worker (colocated или isolated).
+- `repair-spec.md` — writer в режиме repair.
+- `gate-spec.md` — gate-checker.
+- `adversarial-spec.md` — adversarial, только T3.
+- `verifier-spec.md` — verifier.
+- `owner-spec.md` — Task приёмки для decision gate (worker не запускается).
+- `model-routing.yaml` — agent/model/effort по ролям.
+
+Каждый spec самодостаточен: outcome, контекст, base, границы, acceptance,
+команды, отчёт, условия остановки. Не ссылайся на историю чата.
+
+Сохраняй в `.harness-orca/specs/<T-ID>-<role>.md` в координаторском
+workspace. `--spec-file` читается на этой машине.
+
+Обязательные строки в каждом spec:
+
+```text
+BASE: <ref или full sha>
+CANDIDATE POLICY: sha | fingerprint
+REPORT: .harness-orca/reports/<T-ID>-<role>.md
+```
+
+Для изменений кода используй CANDIDATE POLICY: fingerprint. Writer сообщает base_sha, head_sha, Git status, diff_hash, SHA-256 точного diff или патча и манифест untracked-файлов. Политику sha используй для проверки уже существующего коммита.
+
+## 4. Запуск
+
+Смотри, что готово:
+
+```text
+ORCA orchestration task-list --environment local --ready --brief --json
+```
+
+Перед стартом открой `.harness-orca/model-routing.yaml` и возьми
+`agent/model/effort` для конкретной роли. Если для роли нет значения —
+остановись и спроси владельца; не подставляй координатора по умолчанию.
+
+Implementation-worker:
+
+```text
+ORCA orchestration worker-start --environment local \
+  --task <implement_id> --worktree new-child --name T-001 \
+  --agent <routing.implementation-worker.agent> \
+  --model <routing.implementation-worker.model> \
+  --effort <routing.implementation-worker.effort> --json
+```
+
+Test-worker (colocated — тот же worktree; isolated — `name:T-001-tests`):
+
+```text
+ORCA orchestration worker-start --environment local \
+  --task <tests_id> --worktree name:T-001 \
+  --agent <routing.test-worker.agent> \
+  --model <routing.test-worker.model> \
+  --effort <routing.test-worker.effort> --json
+```
+
+Gate/Verifier/Adversarial идут в task worktree, каждый со своей моделью:
+
+```text
+ORCA orchestration worker-start --environment local \
+  --task <gate_id> --worktree name:T-001 \
+  --agent <routing.gate-checker.agent> \
+  --model <routing.gate-checker.model> \
+  --effort <routing.gate-checker.effort> --json
+```
+
+Перед первым `worker-start` запиши политику задачи для git-хуков в task
+worktree:
+
+```text
+<worktree path>/.harness-orca/policy/active.json
+```
+
+Возьми `templates/policy.json`, подставь `role`, `commit_policy`,
+`allowed_paths` и `forbidden_paths` из task spec. Политику обновляй перед
+каждым `worker-start`, потому что роль меняется:
+
+- writer (`implementation-worker`, `test-worker`) — `commit_policy` из spec,
+  реальные `allowed_paths`/`forbidden_paths`;
+- OpenCode read-only (`verifier`, `adversarial-verifier`) — `commit_policy:
+  none`, `allowed_paths: []`, `forbidden_paths` с продуктовыми путями. Тогда
+  OpenCode-guard разрешит только `.harness-orca/reports/**` и `tmp/**`;
+- Codex read-only (`gate-checker`) — та же read-only политика; Orca-watchdog
+  её только наблюдает, commit-time hooks не мешают.
+
+Если хуки и плагины не установлены, файл безвреден, но enforcement остаётся
+`declared`.
+
+Правила:
+
+- `new-child` создаёт worktree под координатором. `name:T-001` — селектор
+  существующего worktree. После создания узнай путь:
+
+  ```text
+  ORCA worktree show --worktree name:T-001 --json
+  ```
+
+  Отчёты ролей лежат в `<worktree path>/.harness-orca/reports/`; читай их по
+  этому пути.
+- Gate и Verifier не должны запускаться, пока writer не закончил.
+- Независимые Task'и можно стартовать параллельно, до ~4 за один заход;
+  каждый пишет в свой worktree и не пересекается по `allowed_paths`.
+- `--model` бери из routing. `--effort` передавай только если он есть в
+  routing: OpenCode не поддерживает effort, поэтому у его ролей его нет.
+  `--effort` требует `--model`. После старта проверь в квитанции effective
+  `agent` и `model`; если Orca их подменила — запиши это в status.md.
+- Один agent/model на все роли — только `single_model_exception` владельца.
+- Task приёмки (`ROLE: owner`) worker'а не получает: он существует только
+  для decision gate.
+- Writer в `new-child` остаётся открытым. Если следующая роль не стартует,
+  сделай `worker-release --dispatch <writer_dispatch>`: worktree сохранится.
+- Не создавай checkout'ы вручную; worktree создаёт `worker-start`.
+- После запуска — конец хода. Orca разбудит сообщением; в терминале выполни
+  напечатанную команду `check`, но не опрашивай `inbox`.
+
+## 5. Пробуждение и маршрутизация
+
+Обработай весь batch `check` за раз. Если сообщение называет команду `check`,
+выполни её дословно. Если контекст потерян, посмотри историю, но не
+опрашивай её в цикле:
+
+```text
+ORCA orchestration inbox --environment local --terminal run:<run_id> --limit 50
+```
+
+### `worker_done`
+
+Прочитай отчёт по `--report-path` (при необходимости `worker-read`).
+Проверь, что Task'у соответствует именно эта роль.
+
+- **implement succeeded**:
+  - `test_mode: none` → создай и запусти gate;
+  - `colocated` → создай и запусти test-worker в этом worktree; после его
+    `succeeded` → gate;
+  - `isolated` → дождись test-worker, попроси владельца смержить тестовую
+    ветку в `T-001`, затем → gate.
+- **test succeeded** → для `colocated` сразу gate; для `isolated` — только
+  после merge владельцем.
+- **gate succeeded** → открой отчёт:
+  - `GATE_RESULT: PASS` → создай и запусти adversarial (T3) или verify.
+  - `REWORK` → создай repair Task со ссылкой на отчёт и находки; затем новый
+    gate после repair. `rework += 1`.
+  - `BLOCKED` → припаркуй/эскалируй владельцу, не перезапускай слепо.
+- **adversarial succeeded** → `VERDICT: REWORK` → repair; `PASS` → создай и
+  запусти verify.
+- **verify succeeded** → `PASS` → owner decision gate; `REWORK` → repair;
+  `BLOCKED` → устранить блокер в пределах rework_limit или эскалировать без owner gate.
+- **repair succeeded** → создай новый gate; прежние PASS/REWORK
+  недействительны.
+
+Важно: `worker_done --outcome succeeded` у gate/verifier означает «роль
+выполнила проверку и написала отчёт», а не «кандидат прошёл». Даже
+`REWORK`/`BLOCKED` — успешное выполнение роли. Если роль не смогла выполнить
+проверку, это `--outcome failed` или `escalation`.
+
+`worker_done --outcome failed` завершает Task как failed. Прочитай отчёт;
+retry — только через `worker-start --retry-of <dispatch>` после изменения
+причины. Три неудачных старта в одной цепочке — circuit breaker; дальше
+только решение владельца.
+
+### `escalation`
+
+`stopReason` означает, что worker остановился без `worker_done`:
+
+- `exited` / `lost` — процесса нет. Проверь `worker-show`; retry только если
+  причина изменилась.
+- `waitingOnHuman` — healthy worker ждёт человека. Покажи владельцу точный
+  вопрос.
+- `permission` — не обходи. Покажи владельцу prompt; `approve`/`deny` только
+  если владелец разрешил.
+
+Не считай молчание, timeout или `unverifiable` доказательством остановки.
+
+### `question`
+
+Ответь `reply`, если ответ уже есть в Task'е, `SPEC.md` или указаниях
+владельца. Иначе задай вопрос владельцу и ответь после его решения.
+
+### `merge_ready`
+
+Не мержи. Это сигнал владельцу, что кандидат готов к приёмке.
+
+## 6. Owner decision gate
+
+После зелёного verify создай отдельный Task приёмки (worker для него не
+запускается) и повесь gate на него:
+
+```text
+ORCA orchestration task-create --environment local \
+  --spec-file .harness-orca/specs/T-001-owner.md \
+  --task-title "T-001 owner acceptance" --json
+
+ORCA orchestration gate-create --environment local \
+  --task <owner_task_id> \
+  --question "T-001: <outcome>. Принять кандидата? Evidence: <worktree path>/.harness-orca/reports/T-001-verify-1.md" \
+  --options '["accept","rework","park"]' --json
+```
+
+Если `gate-create` требует непустой статус, сначала:
+
+```text
+ORCA orchestration task-update --environment local \
+  --id <owner_task_id> --status ready --result "awaiting owner decision"
+```
+
+Владелец отвечает `gate-resolve --id <gate_id> --resolution "accept"`.
+Координатор не решает gate сам и не запускает worker для owner Task.
+
+В вопросе gate перечисли незакрытые `LIMITATIONS` (незапущенные платформы,
+недоступный CI) и ref, который владелец будет мержить. Если после `accept`
+remote head отличается от принятого кандидата, приёмка недействительна:
+верни задачу в gate-checker и verifier для нового SHA перед повторной приёмкой.
+
+- `accept` → `task-update --id <owner_task_id> --status completed
+  --result "owner accepted"`; `status: done`; отчёт владельцу;
+  `worker-release` для терминалов ролей. Merge делает владелец.
+- `rework` → `task-update --id <owner_task_id> --status failed --result
+  "owner requested rework"`; repair Task; `rework += 1`.
+- `park` → `task-update --id <owner_task_id> --status failed --result
+  "parked"`; `status: blocked`; не удаляй worktree и отчёты.
+
+## 7. Rework и отказы
+
+```
+implement -> gate -> [adversarial T3] -> verify -> owner
+  PASS -> следующая роль
+  REWORK -> repair -> новый кандидат -> gate заново
+  BLOCKED -> устранение блокера / эскалация без owner gate
+  OWNER_DECISION -> halt
+```
+
+- Лимит rework по умолчанию 3. После лимита — `OWNER_DECISION`, не новая
+  попытка.
+- Новая попытка требует новой информации: находки, изменённый тест,
+  исправленный baseline.
+- Repair получает точный отчёт и `candidate`, который воспроизводит дефект.
+- Классы: `SPEC_GAP`, `CONTEXT_INSUFFICIENT`, `IMPLEMENTATION_FAILURE`,
+  `TEST_FAILURE`, `BASELINE_FAILURE`, `BOUNDARY_VIOLATION`,
+  `ENVIRONMENT_FAILURE`, `BUDGET_EXCEEDED`, `OWNER_DECISION_REQUIRED`.
+- Три неудачных старта в одной `--retry-of` цепочке — circuit breaker Orca.
+  После него автоматические retry запрещены; только решение владельца.
+- Для остановки/отмены используй `worker-stop`; для намеренного отказа —
+  `worker-abandon`; после — `task-update --status failed --result ...`.
+  Не подменяй отмену abandon'ом и не закрывай чужие терминалы.
+
+## 8. Evidence
+
+Спеки, отчёты, журналы и вердикты хранятся локально рядом в gitignored
+`.harness-orca/`. В `orchestration.db` для отслеживания прогона используются
+только ID и статусы. Содержимое evidence в БД не дублируй. Это утверждённая
+схема хранения.
+
+Отчёт роли пишется в `.harness-orca/reports/<T-ID>-<role>.md` в worktree
+задачи. Обязательные поля:
+
+```
+ROLE:
+TASK:
+RUN:
+BASE:
+CANDIDATE: sha:<...> | fingerprint block
+FILES:
+COMMANDS: <команда> -> exit <n>; <stdout/stderr — ссылкой или кратко>
+ACCEPTANCE:
+- <criterion>: <где доказано / не доказано>
+LIMITATIONS:
+- <платформа, проверка или среда, которые не покрыты>
+FINDINGS:
+- scenario / invariant / proof / test_that_misses_it
+```
+
+- `test-worker` пишет `MODE`, список тестов, команду/exit и отдельно
+  `BASE BEHAVIOR` для isolated: какие тесты падают на базе и почему это
+  ожидаемо.
+- Платформа и невыполненные проверки — обязательное поле `LIMITATIONS`, а не
+  примечание. Если CI не стартует или часть матрицы недоступна, gate и
+  verifier пишут это в `LIMITATIONS`, owner gate включает ограничения в
+  вопрос. Приёмка на неполной матрице — решение владельца в `gate-resolve`,
+  а не тихий `PASS`.
+- `gate` пишет `GATE_RESULT: PASS|REWORK|BLOCKED`.
+- `verifier` пишет `VERDICT: PASS|REWORK|BLOCKED` и
+  `EVIDENCE` по каждому acceptance.
+- `adversarial` пишет `VERDICT` и по строке `CLASS:` на каждый класс атаки.
+- Вердикт привязан к `CANDIDATE`. Любое изменение кода/тестов/конфига —
+  новый кандидат и повторная проверка.
+- Отчёт не перезаписывает чужой отчёт.
+- Полный stdout/stderr можно хранить рядом в `.harness-orca/reports/` и
+  ссылаться на него.
+
+Сборка evidence:
+
+- `sha`: `git rev-parse HEAD` после единственного локального коммита writer'а;
+  `git status --porcelain` пуст.
+- `fingerprint`: блок с `base_sha`, `head_sha`, `git status --porcelain`,
+  `diff_hash = git diff --binary <base> | git hash-object --stdin` и
+  манифестом untracked (`git ls-files --others --exclude-standard` +
+  `git hash-object` каждого файла).
+- Gate/Verifier пересчитывают identity до сборки/тестов (они могут создать
+  untracked-артефакты) и при расхождении ставят `BLOCKED`.
+- Gate проверяет не только tracked diff, но и untracked-пути из манифеста.
+- После каждой read-only роли координатор сам пересчитывает identity. Если
+  `HEAD`, `git status`, `diff_hash` или untracked-манифест изменились, это
+  `BOUNDARY_VIOLATION`: отчёт роли недействителен, следующий Task не
+  создаётся, владелец получает вопрос. Это detection, а не prevention.
+- Read-only роли не должны оставлять untracked-артефакты в worktree. Кэши,
+  basetemp и логи — в `.harness-orca/tmp/` или OS temp; иначе координатор
+  сочтёт их изменением кандидата.
+
+## 9. Границы записи
+
+Граница объявляется в spec'е и проверяется Gate Checker'ом по diff'у. Если в
+проекте поставлены git-хуки, она дополнительно проверяется на коммите и push.
+
+Установка:
+
+```text
+adopt-orca.ps1 -Target <project> -Hooks
+```
+
+Ставит `pre-commit`, `pre-push` и `harness_hook.py` в общий `.git/hooks`.
+Чужие хуки не перезаписываются без `-Force`.
+
+Перед `worker-start` запиши `.harness-orca/policy/active.json` по
+`templates/policy.json`:
+
+- `role` — роль запускаемого worker'а;
+- `commit_policy` — то же, что в task spec;
+- `allowed_paths` и `forbidden_paths` — те же glob'ы, что в spec; для
+  read-only ролей `allowed_paths` пустой.
+
+Что проверяет хук:
+
+- `pre-commit`: путь вне `allowed_paths`, путь из `.harness-orca/**`, секреты;
+  при `commit_policy: none` — любой коммит.
+- `pre-push`: writer не пушит; в отправляемой истории нет `.harness-orca/**`,
+  `task_cards/`, `sessions/`, `workspace/`, `.harness-runs/` и секретов.
+
+Владелец обходит политику через `HARNESS_OWNER=1` для merge и ручных коммитов
+в task worktree. После merge или приёмки удали `active.json`.
+
+Ограничение: хуки срабатывают только на `git commit` и `git push`. При
+`commit_policy: none` и fingerprint-кандидате запись в worktree хуком не
+ограничена — остаются gate-проверка и detection координатора.
+
+Плагин `harness-guard` — это watchdog поверх той же `active.json`:
+
+```text
+ORCA plugin install <harness-orca>/plugin
+```
+
+- Claude Code: `agent.tool.before` возвращает `{ deny }`, запись не
+  происходит.
+- Codex: Orca не ждёт ответ и игнорирует результат. Плагин пишет `observe` в
+  `<workspace>/.harness-orca/reports/<task>-guard.jsonl` и пропускает вызов.
+  Это detection, а не prevention. Smoke на Orca 1.4.272: Codex доставил
+  событие, OpenCode — нет.
+- `editor.save.before` отклоняет сохранение из редактора Orca.
+- Shell: `exec`/`bash`/`shell` разбираются на цели `>`, `>>`, `2>`, `&>` и
+  `tee`; цель вне policy пишется с путём. Если цель не разобрана (`cp`, `mv`,
+  `sed -i`), запись идёт как `unchecked shell write`, без текста команды.
+- `active.json` лежит в worktree и может быть изменён worker'ом; это
+  нарушение, которое координатор обнаруживает, а не абсолютный sandbox.
+
+Для OpenCode ставится отдельный нативный guard — Orca-события ему не нужны:
+
+```text
+harness-orca/opencode-plugin/install.ps1
+# или скопируй harness-guard.js в ~/.config/opencode/plugins/
+```
+
+Он подписан на `tool.execute.before` и бросает ошибку до выполнения:
+
+- writer: путь вне `allowed_paths`/в `forbidden_paths` — deny;
+- read-only роли: разрешены только `.harness-orca/reports/**` и `tmp/**`;
+- shell: цель `>`/`tee`/`-Path` проверяется; write-like команда без
+  разобранной цели — deny (fail closed);
+- `coordinator` не охраняется: ему нужны specs и status;
+- denial пишется в `<task>-guard.jsonl` как `decision: deny`.
+
+После роли координатор читает `<task>-guard.jsonl` вместе с отчётом. Записи
+`observe` — повод для finding, не автоматический REWORK. В отчёте явно пиши
+`enforcement: hook:git+watchdog:codex+guard:opencode`, `hook:git` или
+`declared`; не называй watchdog prevention для Codex.
+
+## 10. Статус владельцу
+
+На каждое пробуждение и перед decision gate — статус-карточка по
+`templates/status-card.md`, один экран:
+
+```
+Outcome:   <что меняется для пользователя>
+State:     <planned|running|gate|verify|owner|blocked|done>
+Progress:  <n/m acceptance proven>
+Candidate: <sha8 | diff:...>
+Rework:    0/3
+Evidence:  <последний отчёт/команда>
+Needs you: <no | один вопрос с вариантами>
+Next:      <следующий безопасный шаг>
+Resume:    <automatic and safe | нужен человек>
+```
+
+Не прячь решение владельца в глубине отчёта. Докладывай создание карточки,
+запуск и отчёт writer, отчёт gate-checker, вердикт verifier и ожидание решения.
+Для каждой запущенной роли указывай Task ID и ID сессии или Dispatch ID
+из квитанции Orca. Фразу «отдельные gate-checker и verifier будут запущены»
+используй только вместе с подтверждёнными запусками и их ID. До запуска
+следующей роли укажи текущую стадию и условие перехода.
+
+## 11. Завершение
+
+- Принято владельцем: `worker-release` для всех dispatch'ей задачи; worktree
+  не удаляй без команды владельца. Удали `.harness-orca/policy/active.json`,
+  когда merge или приёмка завершены.
+- Припарковано: сохрани worktree, отчёты и `status.md`; `state: blocked`.
+- Не коммить, не пушить, не мержить, не удалять ветки и worktree.
+
+## Чего здесь нет
+
+- Нет своей схемы карточки, парсера, базы и CLI.
+- Нет живого prevention для Codex: Orca игнорирует `agent.tool.before`.
+  Остаются commit-time hooks, Orca-watchdog (observe) и OpenCode-guard для
+  OpenCode. Fingerprint-кандидат и `commit_policy: none` хуками не покрыты.
+- Нет автоматического счётчика rework — его ведёт координатор.
+- Нет отдельного бюджета — используй usage Orca.
+- Нет автоматического merge тестовой ветки: `isolated` test-worker требует
+  merge владельцем до gate. `colocated` test-worker автоматического merge не
+  требует, но не даёт слепой независимости от реализации.
+- Нет enforcement модели: routing — это инструкция; проверяй effective
+  `agent/model` в квитанции `worker-start`.
+

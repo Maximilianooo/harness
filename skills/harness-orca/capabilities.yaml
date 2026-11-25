@@ -1,0 +1,195 @@
+# harness-orca: декларативная матрица ролей.
+#
+# Это НЕ полный enforcement. Orca не запрещает агенту писать вне allowed_paths;
+# Git-хуки из hooks/ проверяют границы только при commit и push. Плагин
+# plugin/ добавляет живой guard для tool calls Claude Code и editor save.
+#
+# Пути указаны относительно task-worktree. Отчёты лежат в .harness-orca/ и
+# не коммитятся.
+
+enforcement: declared + hook:git + watchdog:codex + guard:opencode
+notes:
+  - "Gate/Verifier/Adversarial read-only: единственный выход — отчёт."
+  - "Координатор не пишет код и не мержит."
+  - "Владелец принимает через decision gate."
+  - "Git-хуки проверяют allowed_paths и запрещённые пути на commit/push; запись в worktree ими не ограничена."
+  - "Плагин harness-guard блокирует tool calls Claude Code и editor save; нарушения Codex пишет в guard.jsonl как observe."
+  - "OpenCode-плагин отклоняет write/patch/shell-запись вне policy через tool.execute.before; read-only роли пишут только отчёт и tmp."
+
+roles:
+  coordinator:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - ".harness-orca/**"
+      - "git"
+      - "orca orchestration state"
+    write:
+      - ".harness-orca/status.md"
+      - ".harness-orca/specs/**"
+    deny:
+      - "src/**"
+      - "tests/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+    tools:
+      - "orca orchestration"
+      - "git read-only"
+      - "read_file"
+    network: false
+    credentials: []
+    may_commit: false
+    may_merge: false
+
+  implementation-worker:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "task spec"
+      - "allowed_paths/**"
+      - "contracts/**"
+    write:
+      - "allowed_paths/**"
+      - ".harness-orca/reports/<task>-implement*.md"
+    deny:
+      - "tests/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "forbidden_paths/**"
+      - ".harness-orca/** except own report"
+    tools:
+      - "read_file"
+      - "apply_patch"
+      - "run_focused_test"
+      - "git add/commit (only if COMMIT: local)"
+    network: false
+    credentials: []
+    may_commit: "only if task spec says COMMIT: local"
+    may_merge: false
+
+  test-worker:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "task spec"
+      - "tests/**"
+      - "contracts/**"
+    write:
+      - "tests/**"
+      - ".harness-orca/reports/<task>-test*.md"
+    deny:
+      - "src/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "forbidden_paths/**"
+    tools:
+      - "read_file"
+      - "apply_patch"
+      - "run_focused_test"
+      - "git add/commit (only if COMMIT: local)"
+    network: false
+    credentials: []
+    may_commit: "only if task spec says COMMIT: local"
+    may_merge: false
+
+  gate-checker:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "task spec"
+      - "candidate diff"
+      - "gate commands"
+      - "baseline evidence"
+    write:
+      - ".harness-orca/reports/<task>-gate-<n>.md"
+    deny:
+      - "src/**"
+      - "tests/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "task spec"
+      - ".harness-orca/reports/<task>-verify*.md"
+      - ".harness-orca/reports/<task>-adversarial*.md"
+    tools:
+      - "read_file"
+      - "git diff"
+      - "run_build"
+      - "run_focused_test"
+      - "run_full_suite"
+      - "write_report"
+    network: false
+    credentials: []
+    may_commit: false
+    may_merge: false
+
+  verifier:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "task spec"
+      - "candidate diff"
+      - ".harness-orca/reports/<task>-gate*.md"
+      - ".harness-orca/reports/<task>-adversarial*.md"
+    write:
+      - ".harness-orca/reports/<task>-verify-<n>.md"
+    deny:
+      - "src/**"
+      - "tests/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "candidate branch"
+      - ".harness-orca/reports/<task>-gate*.md"
+    tools:
+      - "read_file"
+      - "git diff"
+      - "write_report"
+    network: false
+    credentials: []
+    may_commit: false
+    may_merge: false
+
+  adversarial-verifier:
+    read:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "task spec"
+      - "candidate diff"
+      - ".harness-orca/reports/<task>-gate*.md"
+      - ".harness-orca/reports/<task>-verify*.md"
+    write:
+      - ".harness-orca/reports/<task>-adversarial-<n>.md"
+    deny:
+      - "src/**"
+      - "tests/**"
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "candidate branch"
+      - ".harness-orca/reports/<task>-verify*.md"
+    tools:
+      - "read_file"
+      - "git diff"
+      - "write_report"
+    network: false
+    credentials: []
+    may_commit: false
+    may_merge: false
+
+  owner:
+    read:
+      - "everything"
+    write:
+      - "SPEC.md"
+      - "AGENTS.md"
+      - "config/harness/**"
+      - "merge/accept decisions"
+    deny: []
+    tools: []
+    network: false
+    credentials: []
+    may_commit: true
+    may_merge: true

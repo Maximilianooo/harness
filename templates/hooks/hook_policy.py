@@ -1,10 +1,13 @@
 """Git-index checks. Errors deny the operation; diagnostics never print content."""
 import ast
+from datetime import datetime, timezone
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 
 
 class Denied(Exception):
@@ -31,6 +34,8 @@ def secret_path(path):
 
 
 def private_path(path):
+    if path.lower().startswith('.harness-orca/approvals/'):
+        return True
     return secret_path(path) or PurePosixPath(path).parts[0] in {
         'task_cards', 'sessions', 'workspace', '.harness-runs'}
 
@@ -107,7 +112,64 @@ def pre_commit():
             raise Denied('MODULE_LEVEL_HEAVY_IMPORT', path)
 
 
-def pushed_commits(lines):
+def team_repo(url):
+    if '://' in url:
+        target = urlsplit(url)
+        if target.scheme not in {'https', 'http', 'ssh', 'git', 'git+ssh', 'ssh+git'} or target.hostname != 'github.com':
+            return None
+        path = unquote(target.path)
+    else:
+        match = re.fullmatch(r'(?:[^/@:]+@)?github\.com:(.+)', url, re.I)
+        if not match:
+            return None
+        path = match[1]
+    parts = posixpath.normpath('/' + path.lstrip('/')).strip('/').lower().split('/')
+    if len(parts) == 2 and parts[0] == 'data-satanism':
+        return parts[1].removesuffix('.git')
+    return None
+
+
+def marker_path(repo, sha):
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]+', repo) or repo in {'.', '..'}:
+        raise Denied('INVALID_REPO')
+    if not re.fullmatch(r'(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})', sha) or set(sha) == {'0'}:
+        raise Denied('INVALID_PUSH_SHA')
+    root = Path(git('rev-parse', '--show-toplevel').decode().rstrip('\r\n')).resolve()
+    marker = root / '.harness-orca' / 'approvals' / f'push-{repo.lower()}-{sha.lower()}.granted'
+    if marker.resolve() != marker:
+        raise Denied('INVALID_APPROVAL_PATH')
+    return marker
+
+
+def valid_reason(reason):
+    return 1 <= len(reason) <= 160 and reason == reason.strip() and reason.isprintable()
+
+
+def approve_push(repo, sha, reason):
+    marker = marker_path(repo, sha)
+    if not valid_reason(reason):
+        raise Denied('INVALID_APPROVAL_REASON')
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open('x', encoding='utf-8') as stream:
+        stream.write(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ ') + reason + '\n')
+
+
+def require_approval(repo, sha):
+    marker = marker_path(repo, sha)
+    if not marker.is_file():
+        raise Denied('PUSH_APPROVAL_REQUIRED', marker.name)
+    with marker.open('rb') as stream:
+        line = stream.read(1024).decode('utf-8')
+    match = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([^\r\n]+)(?:\r?\n)?', line)
+    if not match or not valid_reason(match[2]):
+        raise Denied('INVALID_PUSH_APPROVAL', marker.name)
+    try:
+        datetime.strptime(match[1], '%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        raise Denied('INVALID_PUSH_APPROVAL', marker.name)
+
+
+def pushed_commits(lines, repo=None):
     commits = set()
     for line in lines:
         fields = line.split()
@@ -117,7 +179,10 @@ def pushed_commits(lines):
         if not all(re.fullmatch(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', s)
                    for s in (local, remote)):
             raise Denied('INVALID_PUSH_SHA')
-        if set(local) == {'0'}:
+        deleting = set(local) == {'0'}
+        if repo is not None:
+            require_approval(repo, remote if deleting else local)
+        if deleting:
             continue
         revision = local
         if set(remote) != {'0'}:
@@ -127,8 +192,8 @@ def pushed_commits(lines):
     return commits
 
 
-def pre_push(lines, smoke=None):
-    commits = pushed_commits(lines)
+def pre_push(lines, smoke=None, url=''):
+    commits = pushed_commits(lines, team_repo(url))
     for commit in commits:
         changed = paths(git('diff-tree', '--root', '-m', '-r', '--no-commit-id',
                             '--name-only', '-z', '--diff-filter=ACMRT', commit))
@@ -149,11 +214,13 @@ def main():
     try:
         if sys.argv[1:] == ['pre-commit']:
             pre_commit()
-        elif sys.argv[1:] == ['pre-push']:
-            pre_push(sys.stdin)
+        elif sys.argv[1:2] == ['pre-push'] and len(sys.argv) == 3:
+            pre_push(sys.stdin, url=sys.argv[2])
+        elif sys.argv[1:2] == ['approve-push'] and len(sys.argv) == 5:
+            approve_push(*sys.argv[2:])
         else:
             raise Denied('INVALID_HOOK_ARGUMENT')
-    except (Denied, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+    except (Denied, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(json.dumps({'verdict': 'DENY', 'code': getattr(exc, 'code', 'CHECK_ERROR'),
                           'path': getattr(exc, 'path', None), 'owner': 'orchestrator',
                           'resume': 'resolve the reported check failure and retry'}),

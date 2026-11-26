@@ -2,6 +2,7 @@
 import ast
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
@@ -16,7 +17,8 @@ class Denied(Exception):
 
 
 def git(*args):
-    result = subprocess.run(['git', *args], capture_output=True, check=False)
+    result = subprocess.run(['git', *args], capture_output=True, check=False,
+                            env={**os.environ, 'GIT_NO_LAZY_FETCH': '1'})
     if result.returncode:
         raise Denied('GIT_CHECK_FAILED')
     return result.stdout
@@ -31,13 +33,6 @@ def secret_path(path):
     name = parts[-1].lower()
     return (name == '.env' or name.startswith('.env.')
             or name.endswith(('.pem', '.key')) or 'secrets' in [p.lower() for p in parts])
-
-
-def private_path(path):
-    if path.lower().startswith('.harness-orca/approvals/'):
-        return True
-    return secret_path(path) or PurePosixPath(path).parts[0] in {
-        'task_cards', 'sessions', 'workspace', '.harness-runs'}
 
 
 def secret_content(data):
@@ -169,7 +164,16 @@ def require_approval(repo, sha):
         raise Denied('INVALID_PUSH_APPROVAL', marker.name)
 
 
-def pushed_commits(lines, repo=None):
+def destination_main(url):
+    if url:
+        try:
+            if git('remote', 'get-url', '--all', 'origin').splitlines() == [url.encode()]:
+                return git('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}').decode().strip()
+        except Denied:
+            pass  # Without a destination snapshot, scan the full new-branch history.
+
+
+def pushed_commits(lines, repo=None, main=None):
     commits = set()
     for line in lines:
         fields = line.split()
@@ -188,18 +192,28 @@ def pushed_commits(lines, repo=None):
         if set(remote) != {'0'}:
             git('cat-file', '-e', remote)
             revision = remote + '..' + local
+        elif main:
+            base = git('merge-base', main, local).decode().strip()
+            revision = base + '..' + local
         commits.update(git('rev-list', revision).decode().splitlines())
     return commits
 
 
 def pre_push(lines, smoke=None, url=''):
-    commits = pushed_commits(lines, team_repo(url))
+    main = destination_main(url)
+    commits = pushed_commits(lines, team_repo(url), main)
+    tracked = set(paths(git('ls-tree', '-r', '--name-only', '-z', main))) if main and commits else set()
     for commit in commits:
         changed = paths(git('diff-tree', '--root', '-m', '-r', '--no-commit-id',
                             '--name-only', '-z', '--diff-filter=ACMRT', commit))
         for path in changed:
-            if private_path(path):
+            if path.lower().startswith('.harness-orca/approvals/'):
                 raise Denied('LAPTOP_ONLY_PATHS_IN_HISTORY', path)
+            if path not in tracked:
+                if PurePosixPath(path).parts[0] in {'task_cards', 'sessions', 'workspace', '.harness-runs'}:
+                    raise Denied('LAPTOP_ONLY_PATHS_IN_HISTORY', path)
+                if secret_path(path):
+                    raise Denied('SECRET_IN_GIT', path)
             if secret_content(git('show', commit + ':' + path)):
                 raise Denied('SECRET_CONTENT_IN_HISTORY', path)
     if commits:

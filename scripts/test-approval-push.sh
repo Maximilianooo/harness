@@ -75,6 +75,56 @@ git add -f "$approval"
 private=$(git commit-tree "$(git write-tree)" -p "$b" -m private)
 approve example "$private" reviewed
 check private-history LAPTOP_ONLY_PATHS_IN_HISTORY "$(update "$private" "$b" main)"
+git reset -q "$b"
+git remote add origin "$url"
+echo 'MODE=example' > .env.example
+git add -f .env.example
+published=$(git commit-tree "$(git write-tree)" -p "$b" -m published)
+git update-ref refs/remotes/origin/main "$published"
+feature=$(git commit-tree "$(git write-tree)" -p "$published" -m feature)
+approve example "$feature" reviewed
+check inherited-env-example ok "$(update "$feature" "$zero" feature)"
+check stale-marker-empty-range "$deny" "$(update "$published" "$zero" same)"
+echo 'MODE=development' > .env.example
+git add -f .env.example
+changed=$(git commit-tree "$(git write-tree)" -p "$feature" -m changed)
+approve example "$changed" reviewed
+check tracked-env-example ok "$(update "$changed" "$feature" feature)"
+mkdir secrets
+echo fixture > secrets/x
+git add -f secrets/x
+outgoing=$(git commit-tree "$(git write-tree)" -p "$changed" -m outgoing)
+approve example "$outgoing" reviewed
+check new-secret-path SECRET_IN_GIT "$(update "$outgoing" "$zero" feature)"
+git update-ref refs/heads/feature "$outgoing"
+check outgoing-ref-with-different-head SECRET_IN_GIT "$(update "$(git rev-parse refs/heads/feature)" "$changed" feature)"
+git read-tree "$changed"
+token=AKIA$(printf '%016d' 0)
+echo "$token" > .env.example
+git add -f .env.example
+leaked=$(git commit-tree "$(git write-tree)" -p "$changed" -m leaked)
+clean=$(git commit-tree "$(git rev-parse "$changed^{tree}")" -p "$leaked" -m restored)
+approve example "$clean" reviewed
+check tracked-secret-restored SECRET_CONTENT_IN_HISTORY "$(update "$clean" "$zero" feature)"
+if grep -Fq "$token" "$tmp/log"; then exit 1; fi
+check different-destination SECRET_IN_GIT "$(update "$feature" "$zero" feature)" https://github.com/example/other
+# Main has since removed the leak. Only the new child belongs to the push.
+git update-ref refs/remotes/origin/main "$clean"
+after=$(git commit-tree "$(git rev-parse "$clean^{tree}")" -p "$clean" -m after)
+approve example "$after" reviewed
+check published-history-excluded ok "$(update "$after" "$zero" feature)"
+check malformed-row INVALID_PUSH_INPUT "refs/heads/feature $feature"
+check missing-old-object GIT_CHECK_FAILED "$(update "$feature" "$(printf '%040d' 1)" feature)"
+unrelated=$(git commit-tree "$tree" -m unrelated)
+git update-ref refs/remotes/origin/main "$unrelated"
+check no-merge-base GIT_CHECK_FAILED "$(update "$feature" "$zero" feature)"
+git update-ref refs/remotes/origin/main "$private"
+git read-tree "$private"
+echo changed > "$approval"
+git add -f "$approval"
+edited=$(git commit-tree "$(git write-tree)" -p "$private" -m edited-marker)
+approve example "$edited" reviewed
+check tracked-approval LAPTOP_ONLY_PATHS_IN_HISTORY "$(update "$edited" "$private" feature)"
 reject_input() {
     local name=$1
     shift

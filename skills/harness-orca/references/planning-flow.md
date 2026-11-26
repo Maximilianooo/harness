@@ -1,0 +1,270 @@
+# Planning flow · от текста владельца до запуска пункта
+
+## 1. Зафиксировать задачу и Run
+
+Согласуй результат, границы доступа, исходный SHA и проверку результата по [контрактам продукта](../../../SPEC.md). Разложи текст на пункты с устойчивыми ID, наблюдаемым критерием, риском и локальными зависимостями. Для внешнего критерия укажи источник, фиксированную версию и место проверки. При нехватке доступа или версии запроси сведения у владельца.
+
+Команды ниже рассчитаны на PowerShell из корня доверенного checkout. В новом прогоне координатор выполняет первую команду создания один раз. При продолжении возьми сохранённый ID из `.harness-orca/status.md`.
+
+```powershell
+$orca = (Get-Command orca.exe).Source
+& $orca skills get orchestration
+& $orca orchestration run-create --environment local --objective 'Рецензия плана' --json
+& $orca orchestration run-current --environment local --json
+```
+
+Сохрани выданный ID как `$run`, вместе с рабочим каталогом и привязкой координатора. При каждом пробуждении, перед open, при передаче вопроса владельцу и после его решения сравни run-current с записью. При потере привязки **исходный координатор** сначала читает состояние, затем восстанавливает нужный Run и проверяет его снова:
+
+```powershell
+& $orca orchestration run-show --environment local --id $run --json --full
+& $orca orchestration run-use --environment local --id $run --json
+& $orca orchestration run-current --environment local --json
+```
+
+Если привязка неожиданно сменилась или восстановление отклонено, остановись и передай владельцу ID и ответ CLI. Для решения владельца согласуй временную передачу привязки только при нативном отказе `run_required` (шаг 5).
+
+## 2. Снимок и локальная проверка
+
+Сохрани редакцию в отдельном файле по [шаблону плана](../templates/plan.md). Минимальный пример ниже содержит один пункт. В примерах JSON далее примерные значения plan_sha256 и report_sha256 (UTF-8, LF, конечный LF) замени нижнерегистровыми SHA-256 **реальных байтов** соответствующего файла, а примерные нативные ID — значениями квитанций.
+
+```markdown
+# T-001 · Черновик плана
+
+Задача владельца: описать локальную проверку. Область — docs/check.md. Редакция 1, статус draft. Решение владельца ожидается.
+
+| ID пункта | Результат | Критерий приёмки | Зависит от | Риск | Статус | Вердикт |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | Инструкция | В docs/check.md есть команда git status. | — | Опечатка в команде. | draft | — |
+```
+
+Сохраняй JSON как UTF-8 без BOM. Сначала создай каталоги plans, specs и reports внутри `.harness-orca`. Для каждой редакции выбери новые имена, старые материалы сохраняй. Подготовь манифест перед рассылкой:
+
+```powershell
+$plan = '.harness-orca/plans/T-001.r1.md'
+$manifest = '.harness-orca/plans/T-001.r1.json'
+$sha = (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash.ToLowerInvariant()
+$binding = @{plan_id='T-001'; revision=1; plan_sha256=$sha}
+[IO.File]::WriteAllText((Join-Path $PWD $manifest), ($binding | ConvertTo-Json))
+$argsPlan = @('--orca',$orca,'--run',$run,'--plan',$plan,'--manifest',$manifest)
+py -3 -B scripts/planning_transition.py review @argsPlan
+if ($LASTEXITCODE -ne 0) { throw 'Исправь вход по reason до рассылки' }
+```
+
+review проверяет привязку, строки таблицы, непустые поля, уникальность ID, разрешимость зависимостей и отсутствие циклов. Состояние меняй в отдельной сводке по ключу (план, редакция, SHA-256, пункт). Смена BOM, окончаний строк или последнего перевода строки меняет снимок.
+
+## 3. Одна нативная рецензия на пункт
+
+Для примера запиши в `.harness-orca/specs/T-001.r1.A.json` следующий объект. Подставь согласованный base SHA. Поля item дословно соответствуют строке, пустой слот вердикта парсер представляет как null. Поля card определяют границы будущего исполнения по [шаблону карточки](../../../templates/task-card.yaml).
+
+```json
+{
+  "role":"planning-verifier","plan_id":"T-001","revision":1,"plan_sha256":"44ea034b7299fce0af3300847bfa2bce711f8bd51d8274c460d218b3561a0e13",
+  "plan_path":".harness-orca/plans/T-001.r1.md","item_id":"A",
+  "item":{"outcome":"Инструкция","criterion":"В docs/check.md есть команда git status.","dependencies":[],"risk":"Опечатка в команде.","status":"draft","verdict":null},
+  "report_path":".harness-orca/reports/T-001.r1.A.json",
+  "card":{"base_sha":"028a2dc62211da9071071fe1ca981a589e076532","spec_revision":"0.1.0","risk_tier":"T2","rework_limit":3,"allowed_write_paths":["docs/check.md"],"forbidden_paths":["SPEC.md"],"governing_requirements":["Текст задачи владельца, пункт A"],"verification":[{"command":"rg -F 'git status' docs/check.md","expect":"exit 0"}]},
+  "instructions":"Прочитай весь снимок и проверь стыки. Запиши только свой JSON по skills/harness-orca/templates/planning-verdict.schema.json. Отправь worker_done с report-path и SHA-256 файла отдельной строкой body."
+}
+```
+
+Для одного пункта создай Task командой из цикла ниже и после проверки его ID выполни один worker-start. Для параллельной рецензии подготовь две спецификации A и B одного снимка. Из терминала координатора с проверенным `$run` и выбранным локальным `$agent` выполни весь блок один раз. Запиши путь `$dir` в status.md. Нативный пример запуска доступен через `orca skills get orchestration --reference references/parallel-start.md`.
+
+```powershell
+if ($run -notmatch '^run_[a-zA-Z0-9]+$' -or $agent -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Проверь Run и агента' }
+$specs = [ordered]@{ A = '.harness-orca/specs/T-001.r1.A.json'; B = '.harness-orca/specs/T-001.r1.B.json' }
+foreach ($path in $specs.Values) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Нет спецификации $path" }
+}
+$dir = (New-Item -ItemType Directory -Path ".harness-orca/reports/start-$([guid]::NewGuid())" -ErrorAction Stop).FullName
+$tasks = [ordered]@{}
+foreach ($item in $specs.Keys) {
+    $file = Join-Path $dir "$item.create"
+    & $orca orchestration task-create --environment local --run $run --spec-file $specs[$item] --task-title "T-001 r1 $item planning review" --json > "$file.out" 2> "$file.err"
+    $code = $LASTEXITCODE
+    Set-Content "$file.exit" $code
+    $receipt = Get-Content "$file.out" -Raw | ConvertFrom-Json -ErrorAction Stop
+    $id = $receipt.result.taskId
+    if ($code -ne 0 -or $receipt.ok -isnot [bool] -or !$receipt.ok -or $receipt.result.status -cne 'ready' -or
+        $id -isnot [string] -or $id -cnotmatch '^task_[a-zA-Z0-9]+$' -or $tasks.Values -contains $id) { throw "Сверь task-create $item в $dir" }
+    $tasks[$item] = $id
+}
+# Краткая квитанция task-create не содержит Run.
+& $orca orchestration task-list --environment local --run $run --json --full > "$dir/tasks.json" 2> "$dir/tasks.err"
+if ($LASTEXITCODE -ne 0) { throw "Сверь task-list в $dir" }
+$list = Get-Content "$dir/tasks.json" -Raw | ConvertFrom-Json -ErrorAction Stop
+if ($list.ok -isnot [bool] -or !$list.ok -or $list.result.runId -cne $run) { throw 'Проверь Run в task-list' }
+foreach ($item in $tasks.Keys) {
+    $rows = @($list.result.tasks | Where-Object { $_.task_title -ceq "T-001 r1 $item planning review" })
+    if ($rows.Count -ne 1 -or $rows[0].id -cne $tasks[$item] -or $rows[0].run_id -cne $run -or
+        $rows[0].status -cne 'ready') { throw "Сверь назначение $item в $dir" }
+}
+$starts = foreach ($item in $tasks.Keys) {
+    $task = $tasks[$item]
+    $p = Start-Process -FilePath $orca -WindowStyle Hidden -PassThru -WorkingDirectory $PWD.Path `
+        -ArgumentList "orchestration worker-start --environment local --run $run --task $task --worktree current --agent $agent --json --full" `
+        -RedirectStandardOutput "$dir/$item.out" -RedirectStandardError "$dir/$item.err" -ErrorAction Stop
+    $null = $p.Handle
+    [pscustomobject]@{ Item=$item; Task=$task; Process=$p }
+}
+$uncertain = @()
+$bindings = foreach ($s in $starts) {
+    $file = Join-Path $dir $s.Item
+    try {
+        $s.Process.WaitForExit()
+        $code = $s.Process.ExitCode
+        Set-Content "$file.exit" $code
+        $receipt = Get-Content "$file.out" -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        if ($code -ne 0 -or $receipt.ok -ne $true -or !$receipt.result) { throw 'worker-start' }
+        $raw = & $orca orchestration dispatch-show --environment local --task $s.Task --preamble --json --full
+        $code = $LASTEXITCODE
+        $raw | Set-Content "$file.dispatch.json" -Encoding UTF8
+        $reply = $raw | ConvertFrom-Json -ErrorAction Stop
+        $d = $reply.result.dispatch
+        $session = "orca_session_id:$($d.assignee_orca_session_id)"
+        if ($code -ne 0 -or !$reply.ok -or $d.task_id -ne $s.Task -or $d.run_id -ne $run -or
+            !$d.id -or !$d.assignee_orca_session_id -or !$d.assignee_handle -or
+            ($reply.result.preamble -split '\r?\n') -cnotcontains "Your Orca session ID is: $session") { throw 'dispatch-show' }
+        [pscustomobject]@{ item=$s.Item; task_id=$d.task_id; dispatch_id=$d.id; session_id=$session; sender=$d.assignee_handle }
+    } catch { $uncertain += $s.Item; Write-Warning "$($s.Item) $($_.Exception.Message)" }
+}
+if ($uncertain.Count -or @($bindings.session_id | Sort-Object -Unique).Count -ne 2 -or
+    @($bindings.dispatch_id | Sort-Object -Unique).Count -ne 2) { throw "Проверь обе попытки в $dir" }
+$bindings | ConvertTo-Json | Set-Content "$dir/bindings.json" -Encoding UTF8
+```
+
+Если исход task-create неясен, остановись до worker-start. Сохрани файлы *.create.* и request ID, перечитай task-list --run для исходного Run с --json --full. Сопоставь ID, заголовок, статус и полный spec с файлом каждого пункта. При единственном подтверждённом ready Task используй его ID в сверке и продолжи со стадии запуска. При отсутствии подтверждения проверь request-show по выданному ID и следуй нативной инструкции восстановления исходного запроса. При расхождении или нескольких совпадениях эскалируй; повтор всего блока может создать дубликаты. Новый task-create допустим только после подтверждения, что предыдущий запрос не создал Task и уже не выполняется.
+
+При прерывании цикла стартов, неверном JSON или неполной квитанции сначала выполни `& $orca orchestration worker-list --environment local --json`. Прочти оба stdout/stderr, сопоставь task-list этого Run и dispatch-show по каждому исходному Task, затем request-show по выданному request ID. Следуй только recovery из ответа CLI. До однозначной сверки обоих назначений не повторяй старт и не заполняй манифест догадками.
+
+Все рецензенты читают один снимок независимо от рёбер исполнения. У каждого свой Task, новая Session и текущий Dispatch. Сверь ID Dispatch с его Task и Run, ID Session из строки preamble с assignee_orca_session_id. Запиши также assignee_handle для проверки отправителя. Номер терминала не заменяет session_id. Исполнительному writer запрещено рецензировать тот же пункт. После рассылки заверши ход до пробуждения.
+
+## 4. Сверить дайджест из квитанции рецензента и собрать сводку
+
+Пример файла рецензента по [схеме вердикта](../templates/planning-verdict.schema.json):
+
+```json
+{
+  "plan_id":"T-001","revision":1,"plan_sha256":"44ea034b7299fce0af3300847bfa2bce711f8bd51d8274c460d218b3561a0e13","item_id":"A",
+  "run_id":"run_example","task_id":"task_A","session_id":"orca_session_id:exampleA","dispatch_id":"ctx_A",
+  "verdict":"PASS","justification":"Критерий проверяется локальным поиском; предшественников нет.",
+  "evidence":"Строка A называет docs/check.md и литерал git status; verification ищет этот литерал в том же файле."
+}
+```
+
+Рецензент берёт собственные ID из preamble; после последней записи вычисляет хеш и добавляет отдельной строкой к трём предложениям итогового сообщения. Пример вызова из его сессии (значения переменных — из назначения):
+
+```powershell
+$digest = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash.ToLowerInvariant()
+$body = "Проверил пункт A. Сохранил вывод в отчёте. Ожидается сводка координатора." + [Environment]::NewLine + $digest
+& $orca orchestration send --environment local --from $session --type worker_done --subject 'Рецензия A' --body $body --task-id $task --dispatch-id $dispatch --outcome succeeded --report-path $report
+```
+
+succeeded означает доставленную рецензию, включая обоснованный FORK. По пробуждении координатор сверяет назначения и квитанции:
+
+```powershell
+& $orca orchestration task-list --environment local --run $run --json --full
+& $orca orchestration inbox --environment local --run $run --json --full
+& $orca orchestration dispatch-show --environment local --task $task --preamble --json --full
+```
+
+В completed Task требуется результат worker_report/succeeded, reportedBy равен assignee_handle. По messageId найди worker_done текущего Dispatch этому Run от того же handle. Сверь body, reportPath, outcome и Task ID с квитанцией. Возьми report_sha256 из отдельной строки body и независимо пересчитай хеш доставленного файла. Только после совпадения дополни манифест. Полный пример перед open:
+
+```json
+{
+  "plan_id":"T-001","revision":1,"plan_sha256":"44ea034b7299fce0af3300847bfa2bce711f8bd51d8274c460d218b3561a0e13",
+  "assignments":{"A":{"task_id":"task_A","dispatch_id":"ctx_A","session_id":"orca_session_id:exampleA","report_path":".harness-orca/reports/T-001.r1.A.json","report_sha256":"3f8971d74571a515e2c9eedf13d5a57d66b11a11fb055f83ef7e10c38cd4928d"}}
+}
+```
+
+Проверь содержательность evidence и совместимость всех выводов до open. В сводке покажи владельцу по каждому пункту зависимости, решение, обоснование, evidence и путь отчёта. draft → reviewing → reviewed только при действительном PASS; иначе оставь blocked с причиной.
+
+- При FORK justification содержит минимум две разные альтернативы на отдельных строках и завершающий вопрос со знаком «?». Передай владельцу варианты, вопрос и последствия для зависимостей; владелец выбирает либо паркует.
+- При NEED_INFO запроси конкретный недостающий факт у указанного источника. При BLOCKED сообщи препятствие и условие возобновления.
+- Идентичный повтор доставки учитывай один раз. Устаревший Dispatch, неверный JSON, подмена файла или пропуск оставляют допуск закрытым. Допускается одна коррекция недействительного отчёта на пункт и редакцию; сохраняй историю. Конфликт завершённых назначений, разные ответы или несовместимые выводы передай владельцу без голосования. При невозможности однозначно восстановить квитанцию остановись.
+- Любое изменение байтов, включая выбор развилки или редактуру владельца, требует следующего номера редакции, нового файла, манифеста, хеша, рецензий **всех** пунктов и нового решения. Сохрани старые назначения и gate. Если меняется цель, критерий, область или зависимость, приостанови выдачу и сообщи влияние на начатые пункты до возобновления.
+
+## 5. Решение по точной редакции
+
+При полном непротиворечивом PASS вызови переход:
+
+```powershell
+py -3 -B scripts/planning_transition.py open @argsPlan
+```
+
+Только exit 0 и status ok разрешают продолжить. Переход читает нативные доказательства и создаёт либо восстанавливает planning-owner Task без worker и единственный gate. Он сам дописывает в манифест owner_task_id и gate_id. Сохрани их в status.md с ID Run, ревизией, хешем и состоянием awaiting_owner. Покажи владельцу сводку, оба ID и вопрос, содержащий номер редакции, SHA-256 плана и SHA-256 точного owner spec со сводкой и карточками. Передай ход владельцу.
+
+**Только владелец в собственной сессии** сверяет этот вопрос и даёт одно точное нативное решение. В примере он одобряет план; для переработки или парковки подставляет соответственно revise или park.
+
+```powershell
+$orca = (Get-Command orca.exe).Source
+# Задай $run, $ownerTask и $gate по ID, переданным координатором после open.
+& $orca orchestration gate-list --environment local --run $run --task $ownerTask --json --full
+```
+
+Если ID и вопрос совпадают и твоё решение — approve, выполни в той же сессии:
+
+```powershell
+& $orca orchestration gate-resolve --environment local --id $gate --resolution approve --json
+```
+
+При явном отказе `run_required` координатор приостанавливает работу. Владелец в своём терминале выполняет `& $orca orchestration run-use --environment local --id $run --json`, проверяет run-current и перечитывает gate-list выше. Только для всё ещё pending точного gate владелец повторяет своё решение. При потере ответа сначала перечитай gate. После передачи хода **исходный терминал координатора** проверяет run-current, при необходимости восстанавливает привязку командами шага 1 и снова сверяет ID Run. При сомнении в принадлежности терминала остановись.
+
+Координатор после возврата проверяет привязку Run по шагу 1, затем перечитывает gate-list для того же owner Task. revise возвращает к черновику, park сохраняет материалы и останавливает Run для этой работы. Для выдачи нужен resolved/approve именно этого gate и удостоверенный Orca resolver, совпадающий с владельцем. Чат, молчание, иной gate и локальное поле approved не дают допуска.
+
+```powershell
+py -3 -B scripts/planning_transition.py issue @argsPlan
+```
+
+Переход перепроверяет снимок, отчёты, назначения, owner Task и gate перед каждой записью. На Orca 1.4.272 production issue закрыт даже после approve. Сохрани отказ и передай владельцу reason. Тестовый драйвер применяется только в fixtures.
+
+### Ручная выдача через нативный task-create
+
+1. После отказа из-за отсутствия привязки resolver заново сверь текущий Run, owner Task, точный gate и его вопрос, resolved/approve, редакцию и SHA-256 байтов снимка. Проверь PASS и квитанции всех рецензентов как перед open. При изменении снимка вернись к рецензии и новому gate.
+2. Получи отдельное явное сообщение владельца в чате Orca с поручением выдать конкретные проверенные пункты по этой связке. До создания сохрани в spec каждого пункта цитату из точной квитанции gate, её идентификаторы и ссылку при наличии, дословное поручение и deep link на сообщение при наличии, иначе пару message ID / session ID. Зафиксируй Run, owner Task, gate, план, редакцию, SHA-256, ID пункта, его PASS и зависимости. Одного approve или одного сообщения недостаточно. При неясности объёма, pending, revise, park или расхождении остановись.
+3. Подготовь spec из проверенного item/card без изменения границ, критериев и риска. Перед каждым созданием сверь сохранённые квитанции и полный task-list исходного Run по ключу (Run, план, редакция, SHA-256, пункт). Единственный Task с совпадающим полным spec используй повторно. При конфликте остановись. При отсутствии Task и незавершённых запросов создай одну карточку командой `& $orca orchestration task-create --environment local --run $run --spec-file $specFile --task-title $title --json`, где $specFile и $title относятся к этому пункту. Сохрани stdout, stderr, код выхода и ID. Подтверди Task и spec в task-list. При обрыве сверь исходный запрос через request-show и восстанови его по шагу 3 выше (сверка task-create перед стартом). До устранения неопределённости повтор запрещён.
+4. Создание карточки не запускает writer. Для каждого пункта примени условия зависимостей и полный цикл шага 6. Для team push требуется отдельное разрешение владельца на точные repo/SHA.
+
+При exit 1 изучи reason отказа, при exit 2 — ошибку CLI/чтения/записи. Сохрани JSON и перечень cards: после частичной выдачи там могут быть прежние пути. Для неопределённого старта или мутации прочти worker-list, task-list, dispatch-show и gate-list по исходным ID. По ID исходного запроса используй request-show и только напечатанный CLI способ recovery. Сохрани маркеры намерения `.planning-*` рядом с манифестом. Повторный open сверяет существующий Task и gate; при двусмысленности остановись. Перед повторным issue сверь ключ (Run, план, редакция, хеш, пункт), байты уже выданных файлов и нативные Task. Конфликт эскалируй. Между последней проверкой и записью остаётся гонка, Orca не обеспечивает общей транзакции.
+
+## 6. Передача карточек на исполнение
+
+На хосте с поддерживаемой проверкой личности только успешный production issue выдаёт пути `task_cards/<ключ набора>/<хеш ID пункта>.yaml`. До запуска каждого writer заново сверь карточку и текущую редакцию. По каждому предшественнику нужны owner Task текущей попытки completed с результатом `owner accepted` и разрешённый владельцем gate `accept` для того же кандидата. Например, при B → A (B зависит от A) держи writer B закрытым до обеих квитанций по A.
+
+Для каждого допущенного пункта используй [обязательный цикл исполнения](../SKILL.md). Writer работает в отдельном чистом child-worktree от base SHA. Gate-checker проверяет команды карточки; независимый OpenCode verifier проверяет критерии на том же SHA или fingerprint с untracked-манифестом и хешем точного diff. Для T3 соблюдай также adversarial-проверку. Затем отдельный owner Task и gate кандидата по R-21. До открытия и перед записью решения accept из чата требуются READY и exit 0 соответствующего preflight:
+
+```powershell
+py -3 -B scripts/acceptance_preflight.py open --orca $orca --run $run --owner $candidateOwner
+py -3 -B scripts/acceptance_preflight.py accept --orca $orca --run $run --owner $candidateOwner --gate $candidateGate
+```
+
+Эти команды относятся к разным моментам исполнения. Только владелец принимает кандидат. При REWORK, BLOCKED или изменении кандидата удерживай допуск; новый кандидат проходит обе проверки, после исчерпания rework_limit эскалируй. После приёмки освободи Dispatch, при park сохрани worktree и отчёты. Merge и публикация остаются отдельными действиями владельца с действующим разрешением для точных repo/SHA.
+
+## Контрольный сценарий в отдельном scratch Run
+
+Демонстрацию проводи только по отдельному поручению в новом scratch Run и отдельном рабочем каталоге. В журнале зафиксируй пустой перечень файлов task_cards и пройди шаги 1–4 с двумя пунктами, независимыми рецензентами и их квитанциями. Выполни только open из шага 5. После exit 0 возьми owner Task и gate из обновлённого манифеста.
+
+```powershell
+$opened = Get-Content -Raw -Encoding UTF8 $manifest | ConvertFrom-Json
+$ownerTask = $opened.owner_task_id
+$gate = $opened.gate_id
+& $orca orchestration task-list --environment local --run $run --json --full
+& $orca orchestration gate-list --environment local --run $run --task $ownerTask --json --full
+```
+
+1. Сохрани оба ответа в журнале. Сверь Run, Task, ID gate и полный вопрос с редакцией, хешем и owner spec. Продолжай только с единственным совпадающим gate в состоянии pending.
+2. До передачи владельцу выполни блок ниже с меткой pending. В журнале нужны exit 1, status denied, точный reason `current gate requires owner approve`, пустой массив cards и пустой список файлов. Проверь отсутствие исполнительных Dispatch по нативному списку задач и назначений. При любом расхождении остановись.
+
+```powershell
+$phase = Read-Host 'Метка проверки (pending или approved)'
+$json = py -3 -B scripts/planning_transition.py issue @argsPlan
+$exitCode = $LASTEXITCODE
+$files = @(if (Test-Path task_cards) { Get-ChildItem task_cards -Recurse -File | Select-Object -ExpandProperty FullName })
+[pscustomobject]@{ phase=$phase; exitCode=$exitCode; output=$json; files=$files } |
+    ConvertTo-Json -Depth 4 -Compress | Add-Content .harness-orca/reports/scratch-issue.jsonl -Encoding UTF8
+```
+
+3. Передай точные ID и вопрос владельцу. Он лично сверяет gate-list в своей сессии и, если выбирает approve, выполняет gate-resolve из шага 5. При run_required примени передачу и возврат привязки из того же шага. При revise или park демонстрация выдачи заканчивается.
+4. В исходном терминале координатора сверь run-current, при необходимости выполни run-use и снова проверь run-current. Повтори gate-list из этого раздела, сохрани ответ. Только при прежних ID и вопросе, status resolved и resolution approve выполни тот же блок issue с меткой approved.
+5. На этом хосте проверь exit 1, status denied, точный reason `installed Orca exposes no authenticated owner session and gate resolver binding`, cards [] и пустой список файлов. Сохрани повторный список задач и назначений и подтверди отсутствие исполнительных Dispatch на момент отказа. При другом результате зафиксируй расхождение и остановись. Дальше жди явного поручения владельца. При получении поручения примени раздел «Ручная выдача через нативный task-create» и доведи разрешённые пункты до owner gate.
+
+Офлайн из корня checkout: `py -3 -B -m unittest discover -s scripts -p test_planning_transition.py`. Тесты отказа запускают настоящий переход с подставными JSON-ответами Orca. Случаи hypothetical_host подставляют удостоверенную пару только в тестовом драйвере и проверяют выдачу/восстановление в temp. Их PASS не подтверждает живую выдачу.

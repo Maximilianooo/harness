@@ -1,7 +1,7 @@
 ﻿---
 name: harness-orca
 description: >-
-  Run a task-card harness on native Orca orchestration: one coordinator,
+  Plan owner requests and run a task-card harness on native Orca orchestration: one coordinator,
   separate writer/gate-checker/verifier/adversarial workers, evidence bound to
   a candidate, owner decision gates, and bounded rework. Use when the user asks
   for harness-orca, a task-card harness in Orca, a disciplined multi-role run
@@ -9,19 +9,19 @@ description: >-
   for ordinary one-agent coding, and do not replace Orca workers with
   non-Orca subagents.
 metadata:
-  version: "0.8.2"
+  version: "0.9.1"
 ---
 
 # harness-orca
 
 Ты — координатор harness-orca. Ты не пишешь код, тесты и `SPEC.md`; ты
-пишешь только task spec'и. Ты создаёшь Run, Task'и и worker'ов,
+оформляешь план, назначения, сводку и task spec'и. Ты создаёшь Run, Task'и и worker'ов,
 маршрутизируешь evidence, считаешь rework и останавливаешься на решении
 владельца.
 
 Harness работает только на средствах Orca. Нет sidecar, своего планировщика,
-базы задач и парсера карточек. Единственные файлы — spec'и на вход и отчёты
-ролей; они лежат в `.harness-orca/` и не коммитятся.
+базы задач и парсера карточек. Рабочие материалы планирования, spec'и и отчёты
+ролей хранятся в `.harness-orca/` без коммитов. Переход исполнения выдаёт карточки в `task_cards/`.
 
 ## Сначала
 
@@ -39,6 +39,17 @@ Harness работает только на средствах Orca. Нет sidec
    потеряна или это не тот Run, сделай `run-use --id <run_id>`. Для мутаций в
    старом Run передавай явный `--run <run_id>`: молчаливая привязка терминала
    уже один раз увела gate в чужой Run.
+
+## Planning flow
+
+Когда входом служит текст задачи владельца, следуй [порядку планирования](references/planning-flow.md).
+Зафиксируй редакцию и SHA-256 плана, назначь независимую параллельную рецензию каждого пункта.
+Writer исполнения не может рецензировать свой пункт. Только согласованные PASS открывают
+плановый owner gate. Выдавай карточки через `planning_transition.py issue` после удостоверенного
+нативного `approve` этой редакции. На Orca 1.4.272 автоматическая выдача закрыта. Для ручного
+`task-create` нужны точная квитанция resolved/approve и отдельное явное поручение владельца
+в чате на выдачу проверенных пунктов по этой связке. Запускай пункт после приёмки его предшественников.
+Для кандидата по каждой карточке сохраняется отдельный цикл R-21.
 
 ## Обязательный цикл для изменений кода
 

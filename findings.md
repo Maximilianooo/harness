@@ -525,6 +525,15 @@ bump ревизии; запись причины.
 
 ---
 
+<a id="h-11"></a>
+### H-11. В квитанции планового gate отсутствует удостоверенная сессия resolver
+
+В живом T-005 на Orca 1.4.272 квитанция `T-005.receipt.approved-gate.json` относится к Run `run_2715b2f35d65`, owner Task `task_0f0cdb12609b`, gate `gate_cd866a98411d`. Решение «resolved / approve» относится к редакции 2, SHA-256 `3d6f1d0219a035e9ca1f6dbaa1cdfc42cb5bea40d71e93b085a064cc6a7a0c59`. Production issue вернул отказ и `cards: []`. Положительная автоматическая выдача проверена только offline с подставленной парой owner/resolver в fixtures.
+
+Владелец отдельно поручил выдать A и B сообщением `msg_c028e8669654` в `orca_session_id:3997bede-d625-4d04-afda-4200f146fec3` («Заверши демо: выдай карточки T-005 по этой связке и доведи мини-цикл (writer -> gate-checker -> opencode verifier -> owner gate) до конца»). Эта пара записей разрешает координатору [процедурную выдачу](skills/harness-orca/references/planning-flow.md) только для указанных пунктов.
+
+Предложение для Orca (не отправлено): включить в читаемую нативную квитанцию конкретного gate удостоверенную хостом привязку resolver session к owner session, Run, Task, gate и решению. Тогда production сможет проверять личность на той же записи, что и approve.
+
 ## Сводка
 
 | Тема | Находки |

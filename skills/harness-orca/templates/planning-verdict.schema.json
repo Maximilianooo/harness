@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "plan_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "item_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "run_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "task_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "session_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "dispatch_id": {
+      "type": "string", "pattern": "\\S"
+    },
+    "justification": {
+      "description": "For PASS, explain why the criterion, dependencies, risk and scope are adequate. For FORK, give the incompatible options and the decision question. For NEED_INFO, name the missing fact and its source. For BLOCKED, name the obstacle and the condition for resuming.",
+      "type": "string", "pattern": "\\S"
+    },
+    "evidence": {
+      "description": "Identify a checkable location in the snapshot or a pinned source, and state the observation about the criterion.",
+      "type": "string", "pattern": "\\S"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "FORK",
+        "NEED_INFO",
+        "BLOCKED"
+      ]
+    }
+  },
+  "required": [
+    "plan_id",
+    "item_id",
+    "run_id",
+    "task_id",
+    "session_id",
+    "dispatch_id",
+    "justification",
+    "evidence",
+    "revision",
+    "plan_sha256",
+    "verdict"
+  ]
+}

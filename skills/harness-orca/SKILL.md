@@ -145,7 +145,7 @@ run_id:
 objective:
 base_ref:
 task_ids: implement=..., test=..., gate=..., adversarial=..., verify=...
-worktree: name:T-001
+worktree: name:<display-name>
 test_mode: none | colocated | isolated
 routing: .harness-orca/model-routing.yaml
 single_model_exception: no
@@ -157,6 +157,29 @@ needs_you: <один вопрос или no>
 
 `status.md` — не источник истины. Источник истины — `task-list`, `gate-list`,
 отчёты ролей и git. При расхождении верь Orca и git.
+
+## Naming
+
+Заголовок каждой новой карточки — повелительное предложение о конечном
+изменении. Оно передаёт тот же результат, что и описание будущего PR после
+`type(scope):`. Исключи роли, слово harness, candidate SHA, названия стадий
+и пустые формулировки вроде «Update things». При создании нативных Tasks
+используй этот заголовок для `--task-title`. Роль указывай в spec.
+
+Грамматика заголовка — английский глагол из списка `verb` в
+`scripts/card-naming.sh`, пробел и слова из ASCII-букв и цифр через одиночный
+пробел или дефис. Допустима точка в конце. Регистр свободный. Проверка
+отклоняет известные метки и SHA-подобные слова длиной 7–64 hex-символа.
+Ветка имеет форму `type/slug`. Используй conventional type из TYPE карточки
+и короткий slug из строчных ASCII-букв и цифр с одиночными дефисами, без
+task ID. Display name равен `TASK_ID-slug`. Пример для `Enable manual OCR
+text editing.` — `feat/ocr-manual-text-edit` и `T-DP-002-ocr-manual-text-edit`.
+
+Скрипт требует общее слово между slug и объектом действия, исключая служебные
+и пустые слова. До создания Task координатор проверяет смысл всей фразы,
+отсутствие пустых объектов и меток вне словаря, соответствие Outcome,
+будущему PR и остальным словам slug. Правило действует только для новых
+карточек. Для существующих используй прежние метаданные и селектор.
 
 ## 1. Run
 
@@ -180,7 +203,7 @@ Task'и создавай по мере прохождения, а не весь 
 ```text
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-implement.md \
-  --task-title "T-001 implement" --json
+  --task-title "$title" --json
 ```
 
 Дальше создавай следующий Task только после того, как прочитал отчёт:
@@ -202,17 +225,17 @@ ORCA orchestration task-create --environment local \
 # после implement succeeded
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-gate.md \
-  --task-title "T-001 gate" --json
+  --task-title "$title" --json
 
 # после gate PASS
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-adversarial.md \
-  --task-title "T-001 adversarial" --json
+  --task-title "$title" --json
 
 # после adversarial PASS
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-verify.md \
-  --task-title "T-001 verify" --json
+  --task-title "$title" --json
 ```
 
 Пример для `test_mode: colocated`:
@@ -221,12 +244,12 @@ ORCA orchestration task-create --environment local \
 # после implement succeeded
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-tests.md \
-  --task-title "T-001 tests" --json
+  --task-title "$title" --json
 
 # после test worker succeeded
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-gate.md \
-  --task-title "T-001 gate" --json
+  --task-title "$title" --json
 ```
 
 Для `test_mode: isolated` создай test Task от того же `BASE` в отдельном
@@ -295,21 +318,39 @@ ORCA orchestration task-list --environment local --ready --brief --json
 `agent/model/effort` для конкретной роли. Если для роли нет значения —
 остановись и спроси владельца; не подставляй координатора по умолчанию.
 
-Implementation-worker:
+Для writer новой карточки возьми `id title type branch name` из TASK_ID,
+заголовка Task, TYPE, BRANCH и WORKTREE. До task-create в Git Bash выполни:
 
-```text
-ORCA orchestration worker-start --environment local \
-  --task <implement_id> --worktree new-child --name T-001 \
-  --agent <routing.implementation-worker.agent> \
-  --model <routing.implementation-worker.model> \
-  --effort <routing.implementation-worker.effort> --json
+```bash
+source "$harness_checkout/scripts/card-naming.sh"
+check_card_naming "$id" "$title" "$type" "$branch" "$name" || exit 1
 ```
 
-Test-worker (colocated — тот же worktree; isolated — `name:T-001-tests`):
+В Orca 1.4.272 сначала создай worktree с явной веткой и базой. У new-child
+ветка может получить префикс, при конфликте имён Orca может добавить суффикс.
+
+```bash
+orca worktree create --environment local --repo "$repo" --parent-worktree current \
+  --base-branch "$base" --branch "$branch" --name "$name" --json
+orca worktree show --environment local --worktree "name:$name" --json
+```
+
+Сверь имя в квитанции Orca и возьми абсолютный путь из worktree show в `path`.
+Проверь базу и запиши policy по инструкции ниже. Перед dispatch функция сверяет
+фактический `git -C "$path" symbolic-ref -q HEAD` с `refs/heads/$branch`.
+При отказе запроси переименование. После успеха writer стартует в том же
+именованном worktree по проверенному пути.
+
+```bash
+start_named_writer "$id" "$title" "$type" "$branch" "$name" "$path" "$implement_id" \
+  --agent "$agent" --model "$model" --effort "$effort" --json
+```
+
+Test-worker (colocated — тот же worktree; isolated — `name:<display-name>-tests`):
 
 ```text
 ORCA orchestration worker-start --environment local \
-  --task <tests_id> --worktree name:T-001 \
+  --task <tests_id> --worktree name:<display-name> \
   --agent <routing.test-worker.agent> \
   --model <routing.test-worker.model> \
   --effort <routing.test-worker.effort> --json
@@ -319,7 +360,7 @@ Gate/Verifier/Adversarial идут в task worktree, каждый со свое�
 
 ```text
 ORCA orchestration worker-start --environment local \
-  --task <gate_id> --worktree name:T-001 \
+  --task <gate_id> --worktree name:<display-name> \
   --agent <routing.gate-checker.agent> \
   --model <routing.gate-checker.model> \
   --effort <routing.gate-checker.effort> --json
@@ -349,11 +390,11 @@ worktree:
 
 Правила:
 
-- `new-child` создаёт worktree под координатором. `name:T-001` — селектор
+- `new-child` создаёт worktree под координатором. `name:<display-name>` — селектор
   существующего worktree. После создания узнай путь:
 
   ```text
-  ORCA worktree show --worktree name:T-001 --json
+  ORCA worktree show --worktree name:<display-name> --json
   ```
 
   Отчёты ролей лежат в `<worktree path>/.harness-orca/reports/`; читай их по
@@ -455,7 +496,7 @@ fingerprint используй формат R-11 со строкой `  status: 
 ```text
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-owner.md \
-  --task-title "T-001 owner acceptance" --json
+  --task-title "$title" --json
 
 ```
 

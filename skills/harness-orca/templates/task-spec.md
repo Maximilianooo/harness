@@ -1,10 +1,13 @@
-﻿# Task: <T-ID> — <outcome одной фразой>
+# <Imperative sentence naming the final change.>
 
 ROLE: implementation-worker | test-worker
+TASK_ID: <T-ID>
+TYPE: <conventional type>
+BRANCH: <type>/<slug>
 RISK: T1 | T2 | T3
 BASE: <branch или full sha>
 CANDIDATE POLICY: sha | fingerprint
-WORKTREE: <name:T-ID или описание>
+WORKTREE: <T-ID>-<slug>
 REPORT: .harness-orca/reports/<T-ID>-implement.md
 COMMIT: none
 REWORK: <0>/<limit>

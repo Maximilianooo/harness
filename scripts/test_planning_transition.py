@@ -5,13 +5,17 @@ a hypothetical capable host. Production has no flag or data field to enable it.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from planning_inputs import read_plan
+from planning_inputs import read_plan, review_scope
+import planning_transition
 
 
 SCRIPT = Path(__file__).with_name("planning_transition.py").resolve()
@@ -78,7 +82,8 @@ class TransitionTests(unittest.TestCase):
             card = dict(base_sha="a"*40, spec_revision="0.1", rework_limit=3, risk_tier="T2", allowed_write_paths=["scripts"],
                         forbidden_paths=["SPEC.md"], governing_requirements=["SPEC.md#9"],
                         verification=[dict(command="pytest", expect="exit 0")])
-            spec = dict(bind, role="planning-verifier", plan_path="plan.md", item=item, item_id=key, report_path=report_path, card=card)
+            spec = dict(bind, role="planning-verifier", plan_path=self.plan.name, item=item, item_id=key,
+                        report_path=report_path, card=card)
             receipt = dict(provenance="worker_report", outcome="succeeded", reportedBy="terminal"+key,
                            messageId="msg"+key, body=digest, reportPath=report_path)
             self.tasks.append(dict(id=ident["task_id"], run_id="run", spec=dump(spec),
@@ -206,6 +211,111 @@ class TransitionTests(unittest.TestCase):
         with (self.root/"A.json").open("ab") as f:
             f.write(b" ")
         self.assertIn("hash mismatch", self.invoke(code=1)["reason"])
+
+    def reuse_fixture(self, verdict="PASS", second_session="A2"):
+        old = self.root / "old.md"
+        old.write_text(self.plan.read_text(encoding="utf-8") +
+                       "\n\n## Пункт B\nOld B scope.\n", encoding="utf-8")
+        self.plan, current = old, self.plan
+        self.configure()
+        self.plan = current
+        old_manifest = json.loads(self.manifest.read_text())
+        first = old_manifest["assignments"]["A"]
+        first_task, first_msg = self.tasks[0], self.messages[0]
+        first_report = (self.root / "A.json").read_bytes()
+        self.plan.write_text(old.read_text(encoding="utf-8").replace("Редакция 1", "Редакция 2")
+                             .replace("Old B scope.", "New B scope."), encoding="utf-8")
+        self.configure()
+        (self.root / "A.json").write_bytes(first_report)
+        second = dict(first, task_id="taskA2", dispatch_id="ctxA2", session_id="orca_session_id:" + second_session,
+                      report_path="A2.json")
+        raw = dump(dict(json.loads(first_report), task_id="taskA2", dispatch_id="ctxA2",
+                        session_id=second["session_id"], verdict=verdict)).encode()
+        (self.root / "A2.json").write_bytes(raw)
+        second["report_sha256"] = hashlib.sha256(raw).hexdigest()
+        receipt = dict(json.loads(first_task["result"]), reportedBy="terminalA2", messageId="msgA2",
+                       body=second["report_sha256"], reportPath=second["report_path"])
+        spec = dict(json.loads(first_task["spec"]), report_path=second["report_path"])
+        self.tasks[0:1] = [first_task, dict(first_task, id="taskA2", result=dump(receipt), spec=dump(spec))]
+        payload = dict(json.loads(first_msg["payload"]), taskId="taskA2", dispatchId="ctxA2",
+                       reportPath=second["report_path"])
+        self.messages[0:1] = [first_msg, dict(first_msg, id="msgA2", from_handle="terminalA2",
+                                             body=second["report_sha256"], payload=dump(payload))]
+        self.reply("dispatch-show", ["--task", "taskA2", "--preamble"], dict(
+            dispatch=dict(id="ctxA2", run_id="run", task_id="taskA2", creator_orca_session_id="coordinator",
+                          assignee_orca_session_id=second_session, status="completed", assignee_handle="terminalA2"),
+            preamble="Your Orca session ID is: " + second["session_id"]))
+        m = json.loads(self.manifest.read_text())
+        m["assignments"]["A"] = {"source_plan": "old.md", "reviews": [first, second]}
+        del m["owner_task_id"], m["gate_id"]
+        self.manifest.write_text(dump(m))
+        self.reply("task-list", ["--run", "run"], dict(runId="run", tasks=self.tasks))
+
+    def test_reuses_two_passes_when_only_another_item_changes(self):
+        self.reuse_fixture()
+        args = SimpleNamespace(action="open", plan=self.plan, manifest=self.manifest, run="run")
+        def fake_native(args, command, *flags, full=True):
+            key = [command, "--environment", "local", *flags, "--json"] + (["--full"] if full else [])
+            return self.fixture[json.dumps(key)][0]
+        # Use the same CLI fixture for admission, including gate creation and an exact new owner spec.
+        with patch.object(planning_transition, "native", fake_native):
+            cwd = os.getcwd()
+            try:
+                os.chdir(self.root)
+                _, _, owner_spec, _ = planning_transition.inspect(args, {"cards": []})
+            finally:
+                os.chdir(cwd)
+        owner = dict(id="owner", run_id="run", spec=owner_spec, status="ready")
+        question = (f"T-001 revision 2 SHA-256 {read_plan(self.plan)['plan_sha256']}; "
+                    f"summary in owner spec SHA-256 {hashlib.sha256(owner_spec.encode()).hexdigest()}; approve/revise/park?")
+        gate = dict(id="gate", run_id="run", task_id="owner", question=question, status="pending")
+        self.reply("task-list", ["--run", "run"], dict(runId="run", tasks=self.tasks),
+                   dict(runId="run", tasks=self.tasks + [owner]))
+        self.reply("task-create", ["--run", "run", "--spec-file", "-"], {"task": owner})
+        self.reply("gate-create", ["--task", "owner", "--question", question], {"gate": gate})
+        self.reply("gate-list", ["--run", "run", "--task", "owner"], dict(runId="run", gates=[]),
+                   dict(runId="run", gates=[gate]))
+        self.assertEqual(self.invoke("open")["gate_id"], "gate")
+        summary = json.loads(owner_spec)["summary"]
+        self.assertEqual(summary["A"]["review_revision"], 1)
+        self.assertEqual(summary["A"]["source_plan"], "old.md")
+        self.assertEqual(len(summary["A"]["reviews"]), 2)
+
+    def test_reuse_denies_disagreement_or_same_session(self):
+        for verdict, session, reason in (("BLOCKED", "A2", "two PASS"), ("PASS", "A", "reviewer session")):
+            with self.subTest(verdict=verdict, session=session):
+                self.plan.write_text(self.plan.read_text(encoding="utf-8").split("\n\n## Пункт B")[0]
+                                     .replace("Редакция 2", "Редакция 1"), encoding="utf-8")
+                self.reuse_fixture(verdict, session)
+                self.assertIn(reason, self.invoke("open", code=1)["reason"])
+
+    def test_reuse_denies_changed_shared_text(self):
+        self.reuse_fixture()
+        with self.plan.open("a", encoding="utf-8") as file:
+            file.write("\n\n## Shared\nNew shared limitation.\n")
+        m = json.loads(self.manifest.read_text())
+        m["plan_sha256"] = read_plan(self.plan)["plan_sha256"]
+        self.manifest.write_text(dump(m))
+        self.assertIn("scope or dependencies changed", self.invoke("open", code=1)["reason"])
+
+    def test_reuse_denies_newer_review_of_the_same_item(self):
+        self.reuse_fixture()
+        current = read_plan(self.plan)
+        spec = dict(json.loads(self.tasks[0]["spec"]), revision=current["revision"],
+                    plan_sha256=current["plan_sha256"], plan_path=self.plan.name)
+        self.tasks.append(dict(self.tasks[0], id="taskA_new", spec=dump(spec)))
+        self.assertIn("conflicting completed review assignment", self.invoke("open", code=1)["reason"])
+
+    def test_review_scope_includes_transitive_dependency_text(self):
+        self.plan.write_text(SAMPLE.read_text(encoding="utf-8") + "\n\n## Пункт A\nOriginal requirement.\n",
+                             encoding="utf-8")
+        source = read_plan(self.plan)
+        self.plan.write_text(self.plan.read_text(encoding="utf-8").replace("Original requirement", "Changed requirement"),
+                             encoding="utf-8")
+        current = read_plan(self.plan)
+        # E depends on D, which depends on A.
+        self.assertIn("A", review_scope(source, "E")[-1])
+        self.assertNotEqual(review_scope(source, "E"), review_scope(current, "E"))
 
     def test_hypothetical_host_changed_gate_between_cards(self):
         self.reply("gate-list", ["--run", "run", "--task", "owner"], self.gates,

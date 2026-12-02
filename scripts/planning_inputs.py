@@ -21,7 +21,9 @@ def cells(line):
 def read_plan(path):
     """Return snapshot metadata and items keyed by stable local ID, in document order."""
     raw = Path(path).read_bytes()
-    blocks = re.split(r"\n[ \t]*\n(?:[ \t]*\n)*", raw.decode("utf-8-sig").replace("\r\n", "\n").strip())
+    text = raw.decode("utf-8-sig").replace("\r\n", "\n").strip()
+    separator = r"\n[ \t]*\n(?:[ \t]*\n)*"
+    blocks = re.split(separator, text)
     if len(blocks) < 3:
         raise ValueError("incomplete plan")
     title = re.fullmatch(rf"# ({ID}) · Черновик плана", blocks[0])
@@ -59,9 +61,34 @@ def read_plan(path):
             if dep not in items:
                 raise ValueError(f"{key}: unknown dependency {dep!r}")
     TopologicalSorter(graph).prepare()
+    tail = re.split(separator, text, maxsplit=3)[3:]
+    sections = re.split(r"(?m)(?=^## )", tail[0]) if tail else []
+    shared, item_text = [], {}
+    for section in sections:
+        scoped = re.fullmatch(rf"## Пункт ({ID})", section.partition("\n")[0])
+        if not scoped:
+            shared.append(section)
+            continue
+        key = scoped[1]
+        if key not in items or key in item_text:
+            raise ValueError(f"unknown or duplicate plan section: {key}")
+        item_text[key] = section.rstrip("\n")
     return dict(plan_id=title[1], task=header[1], scope=header[2], revision=int(header[3]),
                 status="draft", owner_decision=None, plan_sha256=hashlib.sha256(raw).hexdigest(),
-                items=items)
+                items=items, shared=shared, item_text=item_text)
+
+
+def review_scope(plan, item_id):
+    """Include the reviewed item, its transitive prerequisites and all shared text."""
+    pending = [item_id]
+    scope = {}
+    while pending:
+        key = pending.pop()
+        if key not in scope:
+            row = plan["items"][key]
+            scope[key] = (row, plan["item_text"].get(key))
+            pending.extend(row["dependencies"])
+    return plan["task"], plan["scope"], plan["shared"], scope
 
 
 def unique_object(pairs):

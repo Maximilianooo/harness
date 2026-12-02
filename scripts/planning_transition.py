@@ -2,8 +2,8 @@
 
 Manifest: plan_id, revision, plan_sha256; assignments keyed by item ID with task_id,
 dispatch_id, session_id (orca_session_id:...), report_path and report_sha256.
-An assignment can group two receipts under reviews, with an optional source_plan
-for reusing two PASS reviews of the same unchanged scope. Open
+An assignment can group two receipts under reviews, with an optional arbiter
+receipt for conflicting verdicts and source_plan for reusing an unchanged scope. Open
 records owner_task_id and gate_id. Review task spec is a JSON object with role
 planning-verifier, snapshot binding, plan_path, item_id, item (read_plan row), report_path and
 card (execution metadata from templates/task-card.yaml). A worker_done with
@@ -87,9 +87,10 @@ def card_paths(run, plan):
 
 def review_source(args, assignment, plan, item_id):
     if "reviews" not in assignment:
-        require("source_plan" not in assignment, "reuse requires two original reviews")
+        require("source_plan" not in assignment and "arbiter" not in assignment,
+                "reuse or arbitration requires two original reviews")
         return args.plan, plan, [assignment], False
-    require(set(assignment) <= {"source_plan", "reviews"}, "unknown review group field")
+    require(set(assignment) <= {"source_plan", "reviews", "arbiter"}, "unknown review group field")
     reviews = assignment["reviews"]
     require(isinstance(reviews, list) and len(reviews) == 2, "expected two independent reviews")
     if "source_plan" not in assignment:
@@ -103,7 +104,7 @@ def review_source(args, assignment, plan, item_id):
     return path, source, reviews, True
 
 
-def verify_review(args, tasks, messages, sessions, plan_path, plan, item_id, a, result):
+def verify_review(args, tasks, messages, sessions, plan_path, plan, item_id, a, result, *, disputed=None):
     task_id = a["task_id"]
     task = one([t for t in tasks if t["id"] == task_id and t["run_id"] == args.run],
                "missing or ambiguous review task")
@@ -112,6 +113,10 @@ def verify_review(args, tasks, messages, sessions, plan_path, plan, item_id, a, 
     item = plan["items"][item_id]
     expected = dict(binding, role="planning-verifier", item=item, item_id=item_id,
                     report_path=a["report_path"])
+    if disputed is not None:
+        expected.update(role="planning-arbiter", reviews=[
+            {key: review[key] for key in ("task_id", "report_sha256")} for review in disputed
+        ])
     require(Path(spec["plan_path"]).resolve() == plan_path.resolve() and
             all(spec[k] == v for k, v in expected.items()), "wrong review task spec")
     require(task["status"] == "completed", "incomplete review task")
@@ -194,16 +199,19 @@ def inspect(args, result):
             previous = decode(task["spec"])
         except ValueError:
             continue  # Other native tasks may use free-form specs.
-        if (isinstance(previous, dict) and previous.get("role") in ("planning-verifier", "planning-owner")
+        if (isinstance(previous, dict) and previous.get("role") in (
+                "planning-verifier", "planning-arbiter", "planning-owner")
                 and previous.get("plan_id") == binding["plan_id"]):
             require(previous["revision"] < binding["revision"] or
                     (previous["revision"] == binding["revision"] and
                      previous["plan_sha256"] == binding["plan_sha256"]),
                     "superseded or conflicting planning revision")
-            if previous["role"] == "planning-verifier" and task["status"] == "completed":
+            if previous["role"] in ("planning-verifier", "planning-arbiter") and task["status"] == "completed":
                 key = previous["item_id"]
                 if key in sources:
                     _, source, group, _ = sources[key]
+                    if previous["role"] == "planning-arbiter":
+                        group = [assignments[key]["arbiter"]] if "arbiter" in assignments[key] else []
                     if previous["revision"] >= source["revision"]:
                         require(previous["revision"] == source["revision"] and
                                 previous["plan_sha256"] == source["plan_sha256"] and
@@ -217,11 +225,22 @@ def inspect(args, result):
     summary, cards = {}, {}
     sessions = set()
     for item_id, item in plan["items"].items():
+        assignment = assignments[item_id]
         path, reviewed, group, reused = sources[item_id]
-        checked = [verify_review(args, tasks, messages, sessions, path, reviewed, item_id, a, result)
+        fork = {}
+        checked = [verify_review(args, tasks, messages, sessions, path, reviewed, item_id, a, fork)
                    for a in group]
         reviews, card_options = zip(*checked)
-        if reused:
+        arbiter = None
+        if "arbiter" in assignment:
+            require(reviews[0]["verdict"] != reviews[1]["verdict"],
+                    f"{item_id}: arbitration requires conflicting verdicts")
+            fork.clear()
+            arbiter, arbiter_card = verify_review(
+                args, tasks, messages, sessions, path, reviewed, item_id, assignment["arbiter"], fork,
+                disputed=reviews)
+            card_options += (arbiter_card,)
+        elif reused:
             require(all(r["verdict"] == "PASS" for r in reviews),
                     f"{item_id}: reuse requires two PASS verdicts")
         if len(reviews) == 1:
@@ -232,9 +251,13 @@ def inspect(args, result):
                                     justification="Both reviews passed" if passed else "Reviews did not both pass",
                                     dependencies=item["dependencies"], reviews=reviews,
                                     review_revision=reviewed["revision"], review_sha256=reviewed["plan_sha256"])
+            if arbiter is not None:
+                summary[item_id].update(verdict=arbiter["verdict"], justification=arbiter["justification"],
+                                        arbiter=arbiter)
             if reused:
-                summary[item_id]["source_plan"] = assignments[item_id]["source_plan"]
+                summary[item_id]["source_plan"] = assignment["source_plan"]
         if summary[item_id]["verdict"] != "PASS":
+            result.update(fork)
             continue
         card = card_options[0]
         require(all(c == card for c in card_options), f"{item_id}: reviewed cards differ")

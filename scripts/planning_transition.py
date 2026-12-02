@@ -1,7 +1,9 @@
 """Coordinator planning transition, run from the trusted workspace root.
 
 Manifest: plan_id, revision, plan_sha256; assignments keyed by item ID with task_id,
-dispatch_id, session_id (orca_session_id:...), report_path and report_sha256. Open
+dispatch_id, session_id (orca_session_id:...), report_path and report_sha256.
+An assignment can group two receipts under reviews, with an optional source_plan
+for reusing two PASS reviews of the same unchanged scope. Open
 records owner_task_id and gate_id. Review task spec is a JSON object with role
 planning-verifier, snapshot binding, plan_path, item_id, item (read_plan row), report_path and
 card (execution metadata from templates/task-card.yaml). A worker_done with
@@ -18,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 
-from planning_inputs import read_plan, read_verdict, unique_object
+from planning_inputs import read_plan, read_verdict, review_scope, unique_object
 
 
 def require(ok, reason):
@@ -83,6 +85,86 @@ def card_paths(run, plan):
             for item in plan["items"]}
 
 
+def review_source(args, assignment, plan, item_id):
+    if "reviews" not in assignment:
+        require("source_plan" not in assignment, "reuse requires two original reviews")
+        return args.plan, plan, [assignment], False
+    require(set(assignment) <= {"source_plan", "reviews"}, "unknown review group field")
+    reviews = assignment["reviews"]
+    require(isinstance(reviews, list) and len(reviews) == 2, "expected two independent reviews")
+    if "source_plan" not in assignment:
+        return args.plan, plan, reviews, False
+    path = Path(assignment["source_plan"])
+    source = read_plan(path)
+    require(source["plan_id"] == plan["plan_id"] and source["revision"] < plan["revision"],
+            "reuse requires an earlier revision of the same plan")
+    require(item_id in source["items"] and review_scope(source, item_id) == review_scope(plan, item_id),
+            f"{item_id}: reviewed scope or dependencies changed")
+    return path, source, reviews, True
+
+
+def verify_review(args, tasks, messages, sessions, plan_path, plan, item_id, a, result):
+    task_id = a["task_id"]
+    task = one([t for t in tasks if t["id"] == task_id and t["run_id"] == args.run],
+               "missing or ambiguous review task")
+    spec = decode(task["spec"])
+    binding = {k: plan[k] for k in ("plan_id", "revision", "plan_sha256")}
+    item = plan["items"][item_id]
+    expected = dict(binding, role="planning-verifier", item=item, item_id=item_id,
+                    report_path=a["report_path"])
+    require(Path(spec["plan_path"]).resolve() == plan_path.resolve() and
+            all(spec[k] == v for k, v in expected.items()), "wrong review task spec")
+    require(task["status"] == "completed", "incomplete review task")
+    d = native(args, "dispatch-show", "--task", task_id, "--preamble")
+    dispatch = d["dispatch"]
+    session = "orca_session_id:" + dispatch["assignee_orca_session_id"]
+    require(dispatch["run_id"] == args.run and dispatch["task_id"] == task_id and
+            dispatch["id"] == a["dispatch_id"] and dispatch["status"] == "completed" and
+            a["session_id"] == session and session not in sessions and
+            dispatch["creator_orca_session_id"] and dispatch["assignee_orca_session_id"] and
+            dispatch["creator_orca_session_id"] != dispatch["assignee_orca_session_id"] and
+            "Your Orca session ID is: " + session in d["preamble"].splitlines(),
+            "wrong reviewer session or dispatch")
+    sessions.add(session)
+    receipt = decode(task["result"])
+    sender = dispatch["assignee_handle"]
+    require(sender and receipt["provenance"] == "worker_report" and
+            receipt["reportedBy"] == sender and receipt["outcome"] == "succeeded",
+            "unsuccessful review receipt")
+    matches = {}
+    for msg in messages:
+        if msg["type"] == "worker_done" and msg["run_id"] == args.run:
+            payload = decode(msg["payload"])
+            if payload.get("dispatchId") == dispatch["id"]:
+                require(msg["from_handle"] == sender and msg["to_handle"] == "run:" + args.run and
+                        payload["taskId"] == task_id and
+                        payload["outcome"] == "succeeded" and
+                        a["report_path"] == payload["reportPath"] == receipt["reportPath"] and
+                        a["report_sha256"] in msg["body"].splitlines(), "wrong worker_done")
+                require(matches.get(msg["id"], msg["body"]) == msg["body"], "conflicting delivery")
+                matches[msg["id"]] = msg["body"]
+    require(receipt["messageId"] in matches and len(set(matches.values())) == 1 and
+            receipt["body"] == matches[receipt["messageId"]],
+            "missing or conflicting worker_done")
+    path = Path(a["report_path"])
+    # Parse precisely the bytes whose digest the reviewer delivered.
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == a["report_sha256"], "report hash mismatch")
+        copy = Path(tmp) / "report"
+        copy.write_bytes(raw)
+        report = read_verdict(copy, plan, item_id=item_id, run_id=args.run, task_id=task_id,
+                              dispatch_id=dispatch["id"], session_id=session)
+    summary = dict(a, justification=report["justification"], evidence=report["evidence"],
+                            verdict=report["verdict"], dependencies=item["dependencies"])
+    if report["verdict"] == "FORK":
+        lines = [s.strip() for s in report["justification"].splitlines() if s.strip()]
+        require(len(set(lines[:-1])) >= 2 and lines[-1].endswith("?"),
+                f"{item_id}: FORK requires alternatives followed by a choice question")
+        result.update(item_id=item_id, variants=lines[:-1], question=lines[-1])
+    return summary, spec.get("card")
+
+
 def inspect(args, result):
     plan = read_plan(args.plan)
     binding = {k: plan[k] for k in ("plan_id", "revision", "plan_sha256")}
@@ -101,6 +183,8 @@ def inspect(args, result):
     current(args)
     assignments = manifest["assignments"]
     require(assignments.keys() == plan["items"].keys(), "missing or unexpected review assignment")
+    sources = {key: review_source(args, assignment, plan, key)
+               for key, assignment in assignments.items()}
     tasks = rows(args, "task-list", "tasks")
     previous_owners = []
     for task in tasks:
@@ -116,79 +200,50 @@ def inspect(args, result):
                     (previous["revision"] == binding["revision"] and
                      previous["plan_sha256"] == binding["plan_sha256"]),
                     "superseded or conflicting planning revision")
-            if (previous["revision"] == binding["revision"] and previous["role"] == "planning-verifier"
-                    and task["status"] == "completed"):
-                require(assignments[previous["item_id"]]["task_id"] == task["id"],
-                        "conflicting completed review assignment")
+            if previous["role"] == "planning-verifier" and task["status"] == "completed":
+                key = previous["item_id"]
+                if key in sources:
+                    _, source, group, _ = sources[key]
+                    if previous["revision"] >= source["revision"]:
+                        require(previous["revision"] == source["revision"] and
+                                previous["plan_sha256"] == source["plan_sha256"] and
+                                task["id"] in {a["task_id"] for a in group},
+                                "conflicting completed review assignment")
+                elif previous["revision"] == binding["revision"]:
+                    raise ValueError("unexpected completed review assignment")
             if previous["revision"] == binding["revision"] and previous["role"] == "planning-owner":
                 previous_owners.append(task["spec"])
     messages = native(args, "inbox", "--run", args.run)["messages"]
     summary, cards = {}, {}
     sessions = set()
     for item_id, item in plan["items"].items():
-        a = assignments[item_id]
-        task_id = a["task_id"]
-        task = one([t for t in tasks if t["id"] == task_id and t["run_id"] == args.run],
-                   "missing or ambiguous review task")
-        spec = decode(task["spec"])
-        expected = dict(binding, role="planning-verifier", item=item, item_id=item_id,
-                        report_path=a["report_path"])
-        require(Path(spec["plan_path"]).resolve() == args.plan.resolve() and
-                all(spec[k] == v for k, v in expected.items()), "wrong review task spec")
-        require(task["status"] == "completed", "incomplete review task")
-        d = native(args, "dispatch-show", "--task", task_id, "--preamble")
-        dispatch = d["dispatch"]
-        session = "orca_session_id:" + dispatch["assignee_orca_session_id"]
-        require(dispatch["run_id"] == args.run and dispatch["task_id"] == task_id and
-                dispatch["id"] == a["dispatch_id"] and dispatch["status"] == "completed" and
-                a["session_id"] == session and session not in sessions and
-                dispatch["creator_orca_session_id"] and dispatch["assignee_orca_session_id"] and
-                dispatch["creator_orca_session_id"] != dispatch["assignee_orca_session_id"] and
-                "Your Orca session ID is: " + session in d["preamble"].splitlines(),
-                "wrong reviewer session or dispatch")
-        sessions.add(session)
-        receipt = decode(task["result"])
-        sender = dispatch["assignee_handle"]
-        require(sender and receipt["provenance"] == "worker_report" and
-                receipt["reportedBy"] == sender and receipt["outcome"] == "succeeded",
-                "unsuccessful review receipt")
-        matches = {}
-        for msg in messages:
-            if msg["type"] == "worker_done" and msg["run_id"] == args.run:
-                payload = decode(msg["payload"])
-                if payload.get("dispatchId") == dispatch["id"]:
-                    require(msg["from_handle"] == sender and msg["to_handle"] == "run:" + args.run and
-                            payload["taskId"] == task_id and
-                            payload["outcome"] == "succeeded" and
-                            a["report_path"] == payload["reportPath"] == receipt["reportPath"] and
-                            a["report_sha256"] in msg["body"].splitlines(), "wrong worker_done")
-                    require(matches.get(msg["id"], msg["body"]) == msg["body"], "conflicting delivery")
-                    matches[msg["id"]] = msg["body"]
-        require(receipt["messageId"] in matches and len(set(matches.values())) == 1 and
-                receipt["body"] == matches[receipt["messageId"]],
-                "missing or conflicting worker_done")
-        path = Path(a["report_path"])
-        # Parse precisely the bytes whose digest the reviewer delivered.
-        with tempfile.TemporaryDirectory() as tmp:
-            raw = path.read_bytes()
-            require(hashlib.sha256(raw).hexdigest() == a["report_sha256"], "report hash mismatch")
-            copy = Path(tmp) / "report"
-            copy.write_bytes(raw)
-            report = read_verdict(copy, plan, item_id=item_id, run_id=args.run, task_id=task_id,
-                                  dispatch_id=dispatch["id"], session_id=session)
-        summary[item_id] = dict(a, justification=report["justification"], evidence=report["evidence"],
-                                verdict=report["verdict"], dependencies=item["dependencies"])
-        if report["verdict"] == "FORK":
-            lines = [s.strip() for s in report["justification"].splitlines() if s.strip()]
-            require(len(set(lines[:-1])) >= 2 and lines[-1].endswith("?"),
-                    f"{item_id}: FORK requires alternatives followed by a choice question")
-            result.update(item_id=item_id, variants=lines[:-1], question=lines[-1])
-        if report["verdict"] != "PASS":
+        path, reviewed, group, reused = sources[item_id]
+        checked = [verify_review(args, tasks, messages, sessions, path, reviewed, item_id, a, result)
+                   for a in group]
+        reviews, card_options = zip(*checked)
+        if reused:
+            require(all(r["verdict"] == "PASS" for r in reviews),
+                    f"{item_id}: reuse requires two PASS verdicts")
+        if len(reviews) == 1:
+            summary[item_id] = reviews[0]
+        else:
+            passed = all(r["verdict"] == "PASS" for r in reviews)
+            summary[item_id] = dict(verdict="PASS" if passed else "BLOCKED",
+                                    justification="Both reviews passed" if passed else "Reviews did not both pass",
+                                    dependencies=item["dependencies"], reviews=reviews,
+                                    review_revision=reviewed["revision"], review_sha256=reviewed["plan_sha256"])
+            if reused:
+                summary[item_id]["source_plan"] = assignments[item_id]["source_plan"]
+        if summary[item_id]["verdict"] != "PASS":
             continue
-        check_card(spec["card"])
-        cards[item_id] = dict(spec["card"], task_id=f"T-{item_id}", purpose=item["outcome"],
+        card = card_options[0]
+        require(all(c == card for c in card_options), f"{item_id}: reviewed cards differ")
+        check_card(card)
+        cards[item_id] = dict(card, task_id=f"T-{item_id}", purpose=item["outcome"],
                               success_outcome=item["criterion"], planning=dict(binding, run_id=args.run,
                               item_id=item_id, dependencies=item["dependencies"], risk=item["risk"]))
+    if any(source[3] for source in sources.values()):
+        require(len({card["base_sha"] for card in cards.values()}) <= 1, "review reuse requires a common base")
     blocked = [f"{key}: {r['verdict']} {r['justification']}" for key, r in summary.items()
                if r["verdict"] != "PASS"]
     if blocked:

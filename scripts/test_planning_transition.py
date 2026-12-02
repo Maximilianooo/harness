@@ -227,32 +227,57 @@ class TransitionTests(unittest.TestCase):
                              .replace("Old B scope.", "New B scope."), encoding="utf-8")
         self.configure()
         (self.root / "A.json").write_bytes(first_report)
-        second = dict(first, task_id="taskA2", dispatch_id="ctxA2", session_id="orca_session_id:" + second_session,
-                      report_path="A2.json")
-        raw = dump(dict(json.loads(first_report), task_id="taskA2", dispatch_id="ctxA2",
-                        session_id=second["session_id"], verdict=verdict)).encode()
-        (self.root / "A2.json").write_bytes(raw)
-        second["report_sha256"] = hashlib.sha256(raw).hexdigest()
-        receipt = dict(json.loads(first_task["result"]), reportedBy="terminalA2", messageId="msgA2",
-                       body=second["report_sha256"], reportPath=second["report_path"])
-        spec = dict(json.loads(first_task["spec"]), report_path=second["report_path"])
-        self.tasks[0:1] = [first_task, dict(first_task, id="taskA2", result=dump(receipt), spec=dump(spec))]
-        payload = dict(json.loads(first_msg["payload"]), taskId="taskA2", dispatchId="ctxA2",
-                       reportPath=second["report_path"])
-        self.messages[0:1] = [first_msg, dict(first_msg, id="msgA2", from_handle="terminalA2",
-                                             body=second["report_sha256"], payload=dump(payload))]
-        self.reply("dispatch-show", ["--task", "taskA2", "--preamble"], dict(
-            dispatch=dict(id="ctxA2", run_id="run", task_id="taskA2", creator_orca_session_id="coordinator",
-                          assignee_orca_session_id=second_session, status="completed", assignee_handle="terminalA2"),
-            preamble="Your Orca session ID is: " + second["session_id"]))
+        self.tasks[0], self.messages[0] = first_task, first_msg
+        second = self.add_review("A2", verdict, second_session)
         m = json.loads(self.manifest.read_text())
         m["assignments"]["A"] = {"source_plan": "old.md", "reviews": [first, second]}
         del m["owner_task_id"], m["gate_id"]
         self.manifest.write_text(dump(m))
         self.reply("task-list", ["--run", "run"], dict(runId="run", tasks=self.tasks))
 
-    def test_reuses_two_passes_when_only_another_item_changes(self):
-        self.reuse_fixture()
+    def add_review(self, name, verdict, session, **spec_fields):
+        task, message = self.tasks[0], self.messages[0]
+        spec = json.loads(task["spec"])
+        report = json.loads((self.root / spec["report_path"]).read_bytes())
+        assignment = dict(task_id="task"+name, dispatch_id="ctx"+name,
+                          session_id="orca_session_id:"+session, report_path=name+".json")
+        raw = dump(dict(report, verdict=verdict, **{k: assignment[k] for k in (
+            "task_id", "dispatch_id", "session_id")})).encode()
+        (self.root / assignment["report_path"]).write_bytes(raw)
+        digest = assignment["report_sha256"] = hashlib.sha256(raw).hexdigest()
+        payload = dict(json.loads(message["payload"]), taskId=assignment["task_id"],
+                       dispatchId=assignment["dispatch_id"], reportPath=assignment["report_path"])
+        message = dict(message, id="msg"+name, from_handle="terminal"+name, body=digest, payload=dump(payload))
+        receipt = dict(json.loads(task["result"]), reportedBy=message["from_handle"],
+                       messageId=message["id"], body=digest, reportPath=assignment["report_path"])
+        spec.update(spec_fields, report_path=assignment["report_path"])
+        self.tasks.append(dict(task, id=assignment["task_id"], spec=dump(spec), result=dump(receipt)))
+        self.messages.append(message)
+        self.reply("dispatch-show", ["--task", assignment["task_id"], "--preamble"], dict(
+            dispatch=dict(id=assignment["dispatch_id"], run_id="run", task_id=assignment["task_id"],
+                          creator_orca_session_id="coordinator", assignee_orca_session_id=session,
+                          status="completed", assignee_handle=message["from_handle"]),
+            preamble="Your Orca session ID is: "+assignment["session_id"]))
+        return assignment
+
+    def arbitration_fixture(self, verdict="PASS", session="judge", wrong_digest=False, reuse=False, agree=False):
+        if reuse:
+            self.reuse_fixture("BLOCKED")
+        else:
+            self.configure(fork=not agree, create=True)
+        manifest = json.loads(self.manifest.read_text())
+        if not reuse:
+            second = self.add_review("A2", "PASS", "A2")
+            manifest["assignments"]["A"] = {"reviews": [manifest["assignments"]["A"], second]}
+        group = manifest["assignments"]["A"]
+        refs = [{k: review[k] for k in ("task_id", "report_sha256")} for review in group["reviews"]]
+        if wrong_digest:
+            refs[1]["report_sha256"] = "0"*64
+        group["arbiter"] = self.add_review("judge", verdict, session, role="planning-arbiter", reviews=refs)
+        self.manifest.write_text(dump(manifest))
+        self.reply("task-list", ["--run", "run"], dict(runId="run", tasks=self.tasks))
+
+    def open_with_verified_summary(self):
         args = SimpleNamespace(action="open", plan=self.plan, manifest=self.manifest, run="run")
         def fake_native(args, command, *flags, full=True):
             key = [command, "--environment", "local", *flags, "--json"] + (["--full"] if full else [])
@@ -266,7 +291,8 @@ class TransitionTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
         owner = dict(id="owner", run_id="run", spec=owner_spec, status="ready")
-        question = (f"T-001 revision 2 SHA-256 {read_plan(self.plan)['plan_sha256']}; "
+        plan = read_plan(self.plan)
+        question = (f"T-001 revision {plan['revision']} SHA-256 {plan['plan_sha256']}; "
                     f"summary in owner spec SHA-256 {hashlib.sha256(owner_spec.encode()).hexdigest()}; approve/revise/park?")
         gate = dict(id="gate", run_id="run", task_id="owner", question=question, status="pending")
         self.reply("task-list", ["--run", "run"], dict(runId="run", tasks=self.tasks),
@@ -276,10 +302,37 @@ class TransitionTests(unittest.TestCase):
         self.reply("gate-list", ["--run", "run", "--task", "owner"], dict(runId="run", gates=[]),
                    dict(runId="run", gates=[gate]))
         self.assertEqual(self.invoke("open")["gate_id"], "gate")
-        summary = json.loads(owner_spec)["summary"]
+        return json.loads(owner_spec)["summary"]
+
+    def test_reuses_two_passes_when_only_another_item_changes(self):
+        self.reuse_fixture()
+        summary = self.open_with_verified_summary()
         self.assertEqual(summary["A"]["review_revision"], 1)
         self.assertEqual(summary["A"]["source_plan"], "old.md")
         self.assertEqual(len(summary["A"]["reviews"]), 2)
+
+    def test_arbiter_pass_decides_conflict_and_preserves_reviews(self):
+        self.arbitration_fixture()
+        item = self.open_with_verified_summary()["A"]
+        self.assertEqual(item["verdict"], "PASS")
+        self.assertEqual(item["arbiter"]["verdict"], "PASS")
+        self.assertEqual([r["verdict"] for r in item["reviews"]], ["FORK", "PASS"])
+
+    def test_reuses_arbiter_pass_for_unchanged_scope(self):
+        self.arbitration_fixture(reuse=True)
+        item = self.open_with_verified_summary()["A"]
+        self.assertEqual((item["verdict"], item["review_revision"]), ("PASS", 1))
+
+    def test_arbitration_denies_unbound_or_non_independent_verdict(self):
+        for kwargs, reason in (({"wrong_digest": True}, "wrong review task spec"),
+                               ({"session": "A"}, "wrong reviewer session"),
+                               ({"agree": True}, "requires conflicting verdicts"),
+                               ({"verdict": "NEED_INFO"}, "A: NEED_INFO")):
+            with self.subTest(kwargs=kwargs):
+                self.arbitration_fixture(**kwargs)
+                result = self.invoke("open", code=1)
+                self.assertIn(reason, result["reason"])
+                self.assert_read_only_denial(result)
 
     def test_reuse_denies_disagreement_or_same_session(self):
         for verdict, session, reason in (("BLOCKED", "A2", "two PASS"), ("PASS", "A", "reviewer session")):

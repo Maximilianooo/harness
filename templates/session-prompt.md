@@ -4,7 +4,7 @@
 > история чата: это контракт сессии — что прочитать, что нельзя, какие
 > правила в силе, с чего начать. Обновляется каждый день.
 
-ROLE: Orchestrator
+ROLE: <Coordinator | Orchestrator>
 
 MODEL: gpt-6-sol
 REASONING_EFFORT: high

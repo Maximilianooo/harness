@@ -93,7 +93,8 @@ SPEC (durable, версионированная)
 Согласованный профиль моделей — в
 [`skills/11-model-routing.md`](skills/11-model-routing.md), конфигурация —
 [`templates/model-routing.yaml`](templates/model-routing.yaml).
-Orchestrator (GPT-6 Sol high) ведёт независимые задачи параллельно в
+Coordinator держит очередь, приоритет и общение с владельцем; Orchestrator
+(GPT-6 Sol high) ведёт независимые задачи параллельно в
 изолированных worktrees. Между GATES и Verifier работает Gate Checker
 (GPT-6 Luna high): проверяет сборку, тесты, границы и scope, ничего не
 исправляет; пишет [`gate-report`](templates/gate-report.md) на SHA.
@@ -264,6 +265,17 @@ Frontmatter каждого скила содержит `name`, `description`, `w
 4. нужный скил по риску.
 
 ### Примеры стартовых промптов
+
+**Координатор:**
+
+```
+Ты — Coordinator в проекте <X>. Ты единственный говоришь с владельцем: уточняешь цель,
+приоритет и границы захода. Ты не пишешь код и тесты, не мержишь и не запускаешь воркеров
+сам. Твой выход — бриф и очередь для Orchestrator, статус владельцу в один экран и
+решения по эскалациям (OWNER_DECISION_REQUIRED, SPEC_GAP) с вариантами и рекомендацией.
+Перед началом прочитай SPEC.md, AGENTS.md, docs/RUNS.md (последние записи) и handoff.
+История чата источником не является.
+```
 
 **Оркестратор:**
 

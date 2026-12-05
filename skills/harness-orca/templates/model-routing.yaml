@@ -31,6 +31,8 @@ verifier:
   agent: opencode
   model: opencode-go/gpt-6-luna
 
+# Также атакует ревизии спеки (W2): обязательный шаг до одобрения владельцем.
+# Семейство модели должно отличаться от семейства автора ревизии.
 adversarial-verifier:
   agent: opencode
   model: opencode-go/grok-4.7

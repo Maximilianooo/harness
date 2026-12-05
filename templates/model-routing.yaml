@@ -43,7 +43,9 @@ roles:
     provider: openai
     model: gpt-6-astra
     reasoning_effort: high
-    run_when: risk_tier == T3
+    # T3-доставка и любая ревизия спеки (W2): атака формулировок обязательна.
+    # Семейство модели должно отличаться от семейства автора ревизии.
+    run_when: risk_tier == T3 or spec_revision
 
 orchestration:
   parallel_independent_tasks: true

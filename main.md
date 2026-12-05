@@ -55,6 +55,7 @@ harness/
 | 13 | [`skills/13-observability-evolution.md`](skills/13-observability-evolution.md) | Как понять, что процесс болен, и менять его? | после каждой волны |
 | 14 | [`skills/14-adoption.md`](skills/14-adoption.md) | С чего начать в новом проекте? | bootstrap |
 | 15 | [`skills/15-server-deletion.md`](skills/15-server-deletion.md) | Как удалять на общем хосте, не сломав чужое? | чистка диска, удаление образов/весов |
+| 16 | [`skills/16-process-warden.md`](skills/16-process-warden.md) | Кто отвечает за соблюдение харнесса и кто может остановить доставку? | Процесс, спека, инциденты |
 
 Скилы не нужно читать все сразу. `main.md` + `01` + `02` + `03` + `06` —
 это 80% пользы для первого цикла.
@@ -99,6 +100,11 @@ Coordinator держит очередь, приоритет и общение с
 (GPT-6 Luna high): проверяет сборку, тесты, границы и scope, ничего не
 исправляет; пишет [`gate-report`](templates/gate-report.md) на SHA.
 Семантическая проверка Verifier остаётся отдельной.
+
+Warden стоит рядом с цепочкой, а не внутри неё: проверяет соответствие переходов
+и сам факт вызова обязательных ролей, фиксирует отступления в `findings.md`,
+ставит `BLOCKED` и выносит владельцу предложения. См.
+[`skills/16-process-warden.md`](skills/16-process-warden.md).
 
 Статус интеграции с Codex, воспроизведённые ошибки хуков и схема
 вызова ролей: [`reference/codex-launch.md`](reference/codex-launch.md).
@@ -211,6 +217,9 @@ Codex не применяет YAML автоматически: `scripts/harness.
 
 **Правило:** аудит — point-in-time, не план. Находки маршрутизируются.
 
+Глубокий аудит по запросу владельца выполняет Warden: трассировка вызовов ролей,
+сверка спеки с кодом, повторяемость инцидентов из `findings.md` (раздел G).
+
 ---
 
 ## 4. Быстрый старт (день 1)
@@ -306,6 +315,9 @@ allowed_write_paths. tests/** не трогай. Если требование �
 acceptance criterion и BLOCKING FINDINGS в формате scenario / invariant /
 proof / test_that_misses_it. Стилистика блокером не является.
 ```
+
+Два входа владельца — координатор и варден — с границами и форматом первого
+ответа: [`templates/entry-prompts.md`](templates/entry-prompts.md).
 
 ### Что не надо делать
 

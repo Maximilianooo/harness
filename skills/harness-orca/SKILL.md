@@ -516,12 +516,33 @@ ORCA orchestration task-create --environment local \
 python -B <harness>/scripts/acceptance_preflight.py open --orca <ORCA> --run <run_id> --owner <owner_task_id>
 ```
 
+### Owner pack
+
+Перед открытием gate координатор показывает владельцу одним сообщением:
+
+1. **Текст PR** — заголовок и тело целиком, готовые к публикации. Без харнесса,
+   карточек, ролей, сессий и путей `.harness-orca`.
+2. **Привязка терминала** — три строки, чтобы владелец попал в контекст задачи:
+
+   ```sh
+   cd <worktree кандидата>
+   orca orchestration run-use --id <run_id>
+   orca orchestration dispatch-show --task <task_id>
+   ```
+
+3. **Решение** — три отдельные команды, каждая готова к копированию:
+   `gate-resolve` с резолюцией `accept`, `rework`, `park`.
+4. **SHA и ограничения** — публикуемый SHA вершины и незакрытые `LIMITATIONS`.
+
+Без пунктов 1–3 gate не открывается: владельцу нечего проверять, а публикация
+потом всё равно требует его решения.
+
 Для открытия требуется owner Task в статусе ready или pending без gate. После READY:
 
 ```text
 ORCA orchestration gate-create --environment local --run <run_id> \
   --task <owner_task_id> \
-  --question "T-001: <outcome>. Принять кандидата? Evidence: <worktree path>/.harness-orca/reports/T-001-verify-1.md" \
+  --question "T-001: <outcome>. Принять, опубликовать и смержить показанный SHA и текст PR? Evidence: <worktree path>/.harness-orca/reports/T-001-verify-1.md" \
   --options '["accept","rework","park"]' --json
 ```
 
@@ -545,17 +566,25 @@ python -B <harness>/scripts/acceptance_preflight.py accept --orca <ORCA> --run <
 и ограничивает предписанный путь координатора. Прямой вызов нативного CLI
 регулируется полномочиями Orca; атомарное принуждение требует поддержки хоста.
 
-Владелец отвечает `gate-resolve --id <gate_id> --resolution "accept"`.
-Координатор не решает gate сам и не запускает worker для owner Task.
+Владелец отвечает одной командой из Owner pack: `gate-resolve --id <gate_id>
+--resolution "accept|rework|park: <причина>"`. Координатор не решает gate сам и не
+запускает worker для owner Task.
+
+**Решение одно.** `accept` разрешает публикацию и merge ровно показанного SHA и
+ровно показанного текста PR. Координатор пишет маркер публикации на принятый SHA
+через `hook_policy.py approve-push <repo> <sha> '<резолюция>'`, затем выполняет
+push, `gh pr create` с тем же текстом и merge. Изменение SHA или текста PR после
+`accept` аннулирует решение: нужен новый gate.
 
 В вопросе gate перечисли незакрытые `LIMITATIONS` (незапущенные платформы,
 недоступный CI) и ref, который владелец будет мержить. Если после `accept`
 remote head отличается от принятого кандидата, приёмка недействительна:
 верни задачу в gate-checker и verifier для нового SHA перед повторной приёмкой.
 
-- `accept` → `task-update --id <owner_task_id> --status completed
+- `accept` → маркер публикации на принятый SHA; push; `gh pr create` с показанным
+  текстом; merge; `task-update --id <owner_task_id> --status completed
   --result "owner accepted"`; `status: done`; отчёт владельцу;
-  `worker-release` для терминалов ролей. Merge делает владелец.
+  `worker-release` для терминалов ролей.
 - `rework` → `task-update --id <owner_task_id> --status failed --result
   "owner requested rework"`; repair Task; `rework += 1`.
 - `park` → `task-update --id <owner_task_id> --status failed --result

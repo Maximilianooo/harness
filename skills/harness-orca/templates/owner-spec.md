@@ -4,10 +4,37 @@ ROLE: owner
 WORKER: none
 BASE: <full sha или ref>
 CANDIDATE: sha:<...> | fingerprint block
+GATE_TASK: <id>
+VERIFY_TASK: <id>
 
-## Что принять
+## Текст PR (публикуется как есть)
 
-<Один наблюдаемый outcome.>
+**Title:** <повелительное предложение о конечном изменении>
+
+```markdown
+## Summary
+<одно-два предложения: что меняется и зачем>
+
+## Problem
+<воспроизведение или наблюдаемая проблема>
+
+## Changes
+- <файл или модуль>: <что изменено>
+
+## Verification
+- `<команда>` → <результат>
+
+## Still rejected
+<только при известных ограничениях; иначе раздел опускается>
+```
+
+## Привязка терминала
+
+```sh
+cd <worktree кандидата>
+orca orchestration run-use --id <run_id>
+orca orchestration dispatch-show --task <task_id>
+```
 
 ## Evidence
 
@@ -24,23 +51,33 @@ CANDIDATE: sha:<...> | fingerprint block
 
 - <например: Linux-only тесты не запускались; CI недоступен по billing>
 
-## Вопрос
+## Публикуемый SHA
 
-Принять кандидата по ref `<ref>`, который будет смержен?
+`<full sha>` — вершина head-ветки. Любой новый коммит аннулирует решение.
 
-- `accept` — принять; merge делает владелец.
-- `rework` — вернуть в repair с находками.
-- `park` — остановить без удаления worktree и отчётов.
+## Решение — одной из трёх команд
+
+```sh
+# accept: принять, опубликовать и смержить показанные SHA и текст PR
+orca orchestration gate-resolve --id <gate_id> --resolution "accept: <причина>"
+
+# rework: вернуть в repair с находками
+orca orchestration gate-resolve --id <gate_id> --resolution "rework: <находки>"
+
+# park: остановить без удаления worktree и отчётов
+orca orchestration gate-resolve --id <gate_id> --resolution "park: <причина>"
+```
 
 ## Правила
 
 - Worker для этого Task'а не запускается.
-- Решение принимает владелец через `gate-resolve`.
+- Решение принимает владелец одной командой из блока выше.
 - `ACCEPTED` без owner receipt невозможно.
-- После `accept` координатор ставит Task `completed` и делает
-  `worker-release`; merge остаётся за владельцем.
-- Если remote head принятого ref отличается от `CANDIDATE`, приёмка
-  недействительна: нужен новый gate на новом SHA.
+- После `accept` координатор пишет маркер публикации на принятый SHA, выполняет
+  push, создаёт PR с показанным текстом и мержит; затем `status: done` и
+  `worker-release` для терминалов ролей.
+- Если remote head принятого ref отличается от `CANDIDATE` или текст PR изменился,
+  приёмка недействительна: нужен новый gate на новом SHA и новом тексте.
 - После `rework` координатор создаёт repair Task и новый gate.
 - После `park` Task получает `failed`, `status: blocked`; worktree и отчёты
   сохраняются.

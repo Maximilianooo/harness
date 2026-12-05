@@ -34,9 +34,12 @@ Routing должен учитывать **функцию**, а не место �
 | Test Worker | GPT-6.1 Sol | medium; T3 — high |
 | Gate Checker: сборка, тесты, границы и scope | GPT-6 Luna | high |
 | Verifier: семантическая проверка против спеки | GPT-6.1 Sol | high |
-| Adversarial Verifier: T3 | GPT-6 Astra | high |
+| Adversarial Verifier: T3 и атака ревизии спеки | GPT-6 Astra | high |
 
 Машинно-читаемый профиль: [`templates/model-routing.yaml`](../templates/model-routing.yaml).
+
+Атаку ревизии спеки выполняет модель из строки Adversarial Verifier. Её семейство
+обязано отличаться от семейства автора ревизии: см. [`07-adversarial.md`](07-adversarial.md) §5.
 Это стартовая конфигурация, не результат сравнительного eval.
 `deepseek-flash` — API ID для DeepSeek-V4.1-Flash; фактическую версию
 провайдера фиксировать в evidence, не выводить из имени маршрута.

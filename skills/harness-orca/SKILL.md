@@ -126,13 +126,8 @@ Maximilianooo/harness. [Команда владельца и формат мар
   `templates/model-routing.yaml` в `.harness-orca/model-routing.yaml` и
   заполни. Не запускай все роли одной моделью по умолчанию.
 - Лимит rework, по умолчанию 3.
-- `test_mode`: `none | colocated | isolated`.
-  - `none` — тесты пишет implementation-worker в своих `allowed_paths`.
-  - `colocated` — отдельный test-worker после implement в том же worktree;
-    пишет только `tests/**`, внутренности реализации не читает.
-  - `isolated` — test-worker в отдельном worktree от `BASE`; тесты пишутся
-    против `SPEC.md`, на базе могут падать. Владелец мержит тестовую ветку в
-    task worktree до gate. Автоматического merge нет.
+- `test_mode`: `isolated` при новых или изменённых тестах; `none` только
+  если тесты писать или менять не требуется. Implementation Worker тесты не пишет.
 
 Если не хватает `SPEC.md`, acceptance criteria или границ записи — это
 `SPEC_GAP` / `CONTEXT_INSUFFICIENT`. Задай один точный вопрос владельцу и
@@ -161,7 +156,7 @@ objective:
 base_ref:
 task_ids: implement=..., test=..., gate=..., adversarial=..., verify=...
 worktree: name:<display-name>
-test_mode: none | colocated | isolated
+test_mode: none | isolated
 routing: .harness-orca/model-routing.yaml
 single_model_exception: no
 candidate: sha:<...> | fingerprint:<...>
@@ -230,15 +225,20 @@ ORCA orchestration task-create --environment local \
   --task-title "$title" --json
 ```
 
-Дальше создавай следующий Task только после того, как прочитал отчёт:
+При `test_mode: isolated` Brief заранее фиксирует ожидаемое поведение, критерии
+и публичные интерфейсы. Оркестратор выдаёт обе карточки по общему контракту и
+запускает Implementation Worker и Test Worker параллельно, без зависимости
+между ними, в отдельных сессиях и worktrees от того же BASE. Test Worker не
+получает реализацию, её diff, отчёт или вывод тестов на ней. Implementation
+Worker не получает тесты этого задания, их diff или отчёт. Запрети перекрёстное
+чтение через файлы, Git, журналы и Orca. Разные worktrees сами по себе не
+обеспечивают изоляцию чтения. Если среда не обеспечивает изоляцию или контракт
+не согласован, останови оба запуска и зафиксируй причину.
 
 - implement `succeeded`:
   - `test_mode: none` → создай и запусти gate;
-  - `test_mode: colocated` → создай и запусти test-worker в том же worktree;
-    после его `succeeded` → gate;
-  - `test_mode: isolated` → test-worker уже мог идти параллельно от `BASE`;
-    после implement и tests владелец мержит тестовую ветку в task worktree,
-    затем → gate.
+  - `test_mode: isolated` → дождись отчёта параллельного Test Worker и собери
+    кандидат для gate после сдачи обоих результатов.
 - gate `PASS` → создай adversarial (T3) или verify;
 - gate/adversarial/verify `REWORK` → создай repair, затем новый gate;
 - gate `BLOCKED` → устранить блокер в пределах rework_limit или эскалировать; owner gate закрыт.
@@ -246,7 +246,7 @@ ORCA orchestration task-create --environment local \
 Пример для T3:
 
 ```text
-# после implement succeeded
+# после сборки кандидата из всех требуемых результатов
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-gate.md \
   --task-title "$title" --json
@@ -262,30 +262,18 @@ ORCA orchestration task-create --environment local \
   --task-title "$title" --json
 ```
 
-Пример для `test_mode: colocated`:
+Для `test_mode: isolated` создай test Task до запуска реализации:
 
 ```text
-# после implement succeeded
 ORCA orchestration task-create --environment local \
   --spec-file .harness-orca/specs/T-001-tests.md \
   --task-title "$title" --json
-
-# после test worker succeeded
-ORCA orchestration task-create --environment local \
-  --spec-file .harness-orca/specs/T-001-gate.md \
-  --task-title "$title" --json
 ```
 
-Для `test_mode: isolated` создай test Task от того же `BASE` в отдельном
-worktree `T-001-tests`. После обоих `succeeded` владелец мержит тестовую
-ветку в `T-001`, и только затем создаётся gate.
-
-Если outcome меняет уже существующие тесты, `isolated` закономерно даёт
-add/add при merge. Тогда либо выбери `colocated`, либо требуй, чтобы
-test-worker не копировал candidate-версию теста: владелец мержит, оставляя
-candidate-версию, и переносит только новые assertions. Копирование
-candidate-теста ради переноса skip — нарушение изоляции; фиксируй его как
-находку, даже если assertions не ослаблены.
+Test Worker меняет существующие тесты от BASE. После двух отчётов оркестратор
+технически собирает результаты в кандидата для первого совместного прогона
+Gate Checker. При пересечении путей или конфликте останови сборку и верни
+карточки Brief для уточнения границ.
 
 `--deps` используй только для независимых Task'ов, которые можно запускать
 параллельно; не кодируй им условные переходы. Перед созданием прочитай
@@ -296,7 +284,7 @@ candidate-теста ради переноса skip — нарушение из�
 Заполни шаблоны из `templates/`:
 
 - `task-spec.md` — implementation-worker.
-- `test-worker-spec.md` — test-worker (colocated или isolated).
+- `test-worker-spec.md` — отдельный Test Worker от того же BASE.
 - `repair-spec.md` — writer в режиме repair.
 - `gate-spec.md` — gate-checker.
 - `adversarial-spec.md` — adversarial, только T3.
@@ -370,11 +358,11 @@ start_named_writer "$id" "$title" "$type" "$branch" "$name" "$path" "$implement_
   --agent "$agent" --model "$model" --effort "$effort" --json
 ```
 
-Test-worker (colocated — тот же worktree; isolated — `name:<display-name>-tests`):
+Test Worker запускается параллельно в отдельном рабочем контексте:
 
 ```text
 ORCA orchestration worker-start --environment local \
-  --task <tests_id> --worktree name:<display-name> \
+  --task <tests_id> --worktree name:<display-name>-tests \
   --agent <routing.test-worker.agent> \
   --model <routing.test-worker.model> \
   --effort <routing.test-worker.effort> --json
@@ -456,12 +444,9 @@ ORCA orchestration inbox --environment local --terminal run:<run_id> --limit 50
 
 - **implement succeeded**:
   - `test_mode: none` → создай и запусти gate;
-  - `colocated` → создай и запусти test-worker в этом worktree; после его
-    `succeeded` → gate;
-  - `isolated` → дождись test-worker, попроси владельца смержить тестовую
-    ветку в `T-001`, затем → gate.
-- **test succeeded** → для `colocated` сразу gate; для `isolated` — только
-  после merge владельцем.
+  - `isolated` → дождись сдачи параллельного Test Worker, затем собери
+    кандидат и запусти gate.
+- **test succeeded** → дождись реализации, если она ещё выполняется.
 - **gate succeeded** → открой отчёт:
   - `GATE_RESULT: PASS` → создай и запусти adversarial (T3) или verify.
   - `REWORK` → создай repair Task со ссылкой на отчёт и находки; затем новый
@@ -821,9 +806,8 @@ Resume:    <automatic and safe | нужен человек>
   OpenCode. Fingerprint-кандидат и `commit_policy: none` хуками не покрыты.
 - Нет автоматического счётчика rework — его ведёт координатор.
 - Нет отдельного бюджета — используй usage Orca.
-- Нет автоматического merge тестовой ветки: `isolated` test-worker требует
-  merge владельцем до gate. `colocated` test-worker автоматического merge не
-  требует, но не даёт слепой независимости от реализации.
+- Изоляция чтения зависит от среды исполнения. При недоступности изоляции
+  оба запуска заблокированы до устранения ограничения.
 - Нет enforcement модели: routing — это инструкция; проверяй effective
   `agent/model` в квитанции `worker-start`.
 

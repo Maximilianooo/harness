@@ -1,4 +1,4 @@
-"""Read-only coordinator preflight for harness-orca Rule #9 (R-21)."""
+"""Read-only preflight for owner acceptance and local dependency handoff."""
 import argparse
 import json
 from pathlib import Path
@@ -79,14 +79,37 @@ def check(args):
         require(field(header, "ROLE") == role, f"wrong role for {task_id}")
         return row["status"], header
 
-    status, owner = task(args.owner, "owner")
-    eligible = ("ready", "pending") if args.phase == "open" else ("blocked",)
-    require(status in eligible, f"unexpected owner task status for {args.phase}: {status}")
-    candidate = current_candidate(root, owner)
-    require(field(owner, "CANDIDATE") == candidate, "stale owner candidate")
-    for role, binding, verdict in (("gate-checker", "GATE_TASK", "GATE_RESULT"),
-                                   ("verifier", "VERIFY_TASK", "VERDICT")):
-        task_id = field(owner, binding)
+    if args.phase == "handoff":
+        require(args.sha and re.fullmatch("[0-9a-f]{40}", args.sha)
+                and args.next_worktree and args.gate_task and args.verify_task and args.risk,
+                "handoff requires SHA, next worktree, review tasks and risk")
+        require(args.risk != "T3" or args.adversarial_task, "T3 requires adversarial PASS")
+        candidate = "sha:" + args.sha
+        require(current_candidate(root, "CANDIDATE: " + candidate) == candidate,
+                "stale predecessor candidate")
+        next_root = args.next_worktree.resolve()
+        next_top = Path(git(next_root, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+        require(next_top == next_root and next_root != root, "expected separate next worktree root")
+        common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        require(Path(git(root, *common).decode().strip()).resolve()
+                == Path(git(next_root, *common).decode().strip()).resolve(),
+                "next worktree belongs to another repository")
+        require(current_candidate(next_root, "CANDIDATE: " + candidate) == candidate,
+                "next worktree is not based on verified SHA")
+        reviews = [("gate-checker", args.gate_task, "GATE_RESULT"),
+                   ("verifier", args.verify_task, "VERDICT")]
+        if args.adversarial_task:
+            reviews.append(("adversarial-verifier", args.adversarial_task, "VERDICT"))
+    else:
+        require(args.owner, "owner task is required")
+        status, owner = task(args.owner, "owner")
+        eligible = ("ready", "pending") if args.phase == "open" else ("blocked",)
+        require(status in eligible, f"unexpected owner task status for {args.phase}: {status}")
+        candidate = current_candidate(root, owner)
+        require(field(owner, "CANDIDATE") == candidate, "stale owner candidate")
+        reviews = [("gate-checker", field(owner, "GATE_TASK"), "GATE_RESULT"),
+                   ("verifier", field(owner, "VERIFY_TASK"), "VERDICT")]
+    for role, task_id, verdict in reviews:
         status, spec = task(task_id, role)
         require(status == "completed", f"incomplete {role}")
         require(field(spec, "CANDIDATE") == candidate, f"stale {role} spec")
@@ -96,6 +119,9 @@ def check(args):
         for key, value in (("ROLE", role), ("TASK", task_id), ("RUN", args.run),
                            ("CANDIDATE", candidate), (verdict, "PASS")):
             require(field(report, key) == value, f"{role} {key} mismatch")
+    if args.phase == "handoff":
+        print(candidate)
+        return
     gates = records(args.orca, args.run, "gate-list", "gates", "--task", args.owner)
     if args.phase == "open":
         require(not gates, "owner task already has a gate")
@@ -107,10 +133,16 @@ def check(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("open", "accept"))
-    for flag in ("run", "owner"):
-        parser.add_argument("--" + flag, required=True)
+    parser.add_argument("phase", choices=("open", "accept", "handoff"))
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--owner")
     parser.add_argument("--gate")
+    parser.add_argument("--sha")
+    parser.add_argument("--next-worktree", type=Path)
+    parser.add_argument("--gate-task")
+    parser.add_argument("--verify-task")
+    parser.add_argument("--adversarial-task")
+    parser.add_argument("--risk", choices=("T1", "T2", "T3"))
     parser.add_argument("--orca", default="orca")
     try:
         check(parser.parse_args(argv))

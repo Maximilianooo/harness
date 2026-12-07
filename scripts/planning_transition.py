@@ -311,6 +311,47 @@ def host_identity(args, gate):
     raise ValueError("installed Orca exposes no authenticated owner session and gate resolver binding")
 
 
+def check_brief(args, tasks, evidence, raw):
+    task = one([row for row in tasks if row["id"] == evidence["task_id"]
+                and row["run_id"] == args.run], "missing or ambiguous Brief task")
+    require(task["spec"].lstrip().startswith("{"), "task is not a Brief invocation")
+    spec = decode(task["spec"])
+    require(spec.get("role") == "brief-compiler", "task is not a Brief invocation")
+    require(task["status"] == "completed", "Brief task is not completed")
+    dispatch = native(args, "dispatch-show", "--task", task["id"], "--preamble")["dispatch"]
+    assignee = dispatch["assignee_orca_session_id"]
+    creator = dispatch["creator_orca_session_id"]
+    require(dispatch["id"] == evidence["dispatch_id"] and dispatch["task_id"] == task["id"]
+            and dispatch["run_id"] == args.run and dispatch["status"] == "completed"
+            and assignee and creator and assignee != creator
+            and evidence["session_id"] == "orca_session_id:" + assignee,
+            "wrong Brief dispatch or session")
+    result = decode(task["result"])
+    require(dispatch["assignee_handle"] and result["provenance"] == "worker_report"
+            and result["outcome"] == "succeeded"
+            and result["reportedBy"] == dispatch["assignee_handle"], "unsuccessful Brief receipt")
+    report = decode(result["body"])
+    require(report["card_sha256"] == hashlib.sha256(raw).hexdigest(),
+            "Brief card hash mismatch")
+    candidate = report["required_candidate"]
+    commit = report["commit"]
+    require(candidate in ("sha", "fingerprint") and candidate == spec.get("required_candidate")
+            and isinstance(commit, dict),
+            "invalid candidate or commit policy")
+    if candidate == "sha":
+        require(commit.get("mode") in ("existing", "writer", "separate")
+                and all(isinstance(commit.get(key), str) and commit[key].strip()
+                        for key in ("actor", "authority", "scope")),
+                "SHA candidate requires an authorized commit route")
+    if not raw.lstrip().startswith(b"{"):
+        headers = raw.decode("utf-8").replace("\r\n", "\n").split("\n\n", 1)[0].splitlines()
+        policy = one([s.removeprefix("COMMIT: ").strip() for s in headers
+                      if s.startswith("COMMIT: ")], "expected one COMMIT header")
+        require(candidate != "sha" or policy.casefold() != "none"
+                or commit["mode"] in ("separate", "existing"),
+                "COMMIT none requires a separate authorized route to SHA")
+
+
 def transition(args, result, identity):
     initial = inspect(args, result)
     if args.action == "review":
@@ -352,6 +393,11 @@ def transition(args, result, identity):
         owner_session, resolver = identity(args, gate)
         require(isinstance(owner_session, str) and owner_session.strip() and owner_session == resolver,
                 "resolver is not the authenticated owner")
+        require(args.brief is not None, "missing Brief evidence")
+        briefs = decode(args.brief.read_bytes())
+        require(briefs.keys() == cards.keys(), "missing or unexpected Brief assignment")
+        for key, reviewed_card in cards.items():
+            check_brief(args, tasks, briefs[key], (encode(reviewed_card) + "\n").encode())
         paths = card_paths(args.run, dict(manifest, items=cards))
         directory = paths[item_id].parent
         if directory.exists():
@@ -369,11 +415,13 @@ def transition(args, result, identity):
 
 def main(argv=None, identity=host_identity):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("review", "open", "issue"))
+    parser.add_argument("action", choices=("review", "open", "issue", "check-card"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--orca", required=True)
     for flag in ("plan", "manifest"):
-        parser.add_argument("--" + flag, type=Path, required=True)
+        parser.add_argument("--" + flag, type=Path)
+    parser.add_argument("--brief", type=Path)
+    parser.add_argument("--card", type=Path)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -383,7 +431,13 @@ def main(argv=None, identity=host_identity):
         return exc.code
     result = dict(action=args.action, status="denied", reason=None, revision=None, plan_sha256=None, cards=[])
     try:
-        transition(args, result, identity)
+        if args.action == "check-card":
+            require(args.card and args.brief, "check-card requires --card and --brief")
+            check_brief(args, rows(args, "task-list", "tasks"),
+                        decode(args.brief.read_bytes()), args.card.read_bytes())
+        else:
+            require(args.plan and args.manifest, "planning requires --plan and --manifest")
+            transition(args, result, identity)
         result.update(status="ok", reason="completed")
         code = 0
     except (OSError, subprocess.SubprocessError) as exc:

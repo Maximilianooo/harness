@@ -119,6 +119,25 @@ class TransitionTests(unittest.TestCase):
             self.reply("gate-create", ["--task", "owner", "--question", question], {"gate": self.gate})
         else:
             m.update(owner_task_id="owner", gate_id="gate")
+        briefs = {}
+        for key, card in cards.items():
+            task_id, dispatch_id = "brief-" + key, "brief-dispatch-" + key
+            briefs[key] = dict(task_id=task_id, dispatch_id=dispatch_id,
+                               session_id="orca_session_id:brief-" + key)
+            body = dump(dict(card_sha256=hashlib.sha256((dump(card) + "\n").encode()).hexdigest(),
+                             required_candidate="fingerprint", commit=dict(mode="none")))
+            result = dump(dict(provenance="worker_report", outcome="succeeded",
+                               reportedBy="brief-worker", body=body))
+            self.tasks.append(dict(id=task_id, run_id="run", status="completed",
+                                   spec=dump(dict(role="brief-compiler", required_candidate="fingerprint")),
+                                   result=result))
+            self.reply("dispatch-show", ["--task", task_id, "--preamble"],
+                       dict(dispatch=dict(id=dispatch_id, task_id=task_id, run_id="run",
+                                          status="completed", creator_orca_session_id="coordinator",
+                                          assignee_orca_session_id="brief-" + key,
+                                          assignee_handle="brief-worker")))
+        (self.root / "briefs").write_text(dump(briefs))
+        all_tasks["tasks"] = self.tasks + [owner]
         self.reply("task-list", ["--run", "run"], *task_replies)
         self.reply("gate-list", ["--run", "run", "--task", "owner"], *gate_replies)
         self.manifest.write_text(dump(m))
@@ -128,7 +147,8 @@ class TransitionTests(unittest.TestCase):
         (self.root / "fixture").write_text(dump(self.fixture))
         proc = subprocess.run([sys.executable, "-B", "capable.py" if capable else SCRIPT, action,
                                "--orca", sys.executable, "--run", "run", "--plan", self.plan,
-                               "--manifest", self.manifest], cwd=self.root, capture_output=True)
+                               "--manifest", self.manifest, "--brief", "briefs"],
+                              cwd=self.root, capture_output=True)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
         return json.loads(proc.stdout)
 
@@ -375,6 +395,38 @@ class TransitionTests(unittest.TestCase):
                    dict(runId="run", gates=[dict(self.gate, resolution="park")]))
         self.invoke(capable=True, code=1)
         self.assertEqual(len(list(self.root.rglob("*.yaml"))), 1)
+
+    def test_issue_denies_missing_brief_before_writing_cards(self):
+        (self.root / "briefs").write_text("{}")
+        self.assert_read_only_denial(self.invoke(capable=True, code=1))
+
+    def test_manual_check_denies_tampering_and_missing_commit_route(self):
+        raw = b"# A\nCOMMIT: none\n\nBody\n"
+        card = self.root / "card.md"
+        card.write_bytes(raw)
+        evidence = json.loads((self.root / "briefs").read_text())["A"]
+        (self.root / "brief").write_text(dump(evidence))
+        task = next(row for row in self.tasks if row["id"] == evidence["task_id"])
+        task["spec"] = dump(dict(role="brief-compiler", required_candidate="sha"))
+        receipt = json.loads(task["result"])
+        report = dict(card_sha256=hashlib.sha256(raw).hexdigest(),
+                      required_candidate="sha", commit=dict(mode="none"))
+        args = [sys.executable, "-B", SCRIPT, "check-card", "--orca", sys.executable,
+                "--run", "run", "--card", card, "--brief", "brief"]
+        def verify(expected, reason):
+            receipt["body"] = dump(report)
+            task["result"] = dump(receipt)
+            (self.root / "fixture").write_text(dump(self.fixture))
+            proc = subprocess.run(args, cwd=self.root, capture_output=True)
+            self.assertEqual(proc.returncode, expected, (proc.stdout, proc.stderr))
+            self.assertIn(reason, json.loads(proc.stdout)["reason"])
+
+        verify(1, "authorized commit route")
+        report["commit"] = dict(mode="separate", actor="commit-worker",
+                                authority="owner approval", scope="docs only")
+        verify(0, "completed")
+        card.write_bytes(raw + b"changed")
+        verify(1, "hash mismatch")
 
     def test_hypothetical_host_replay_after_partial_issue(self):
         first = self.invoke(capable=True)["cards"]

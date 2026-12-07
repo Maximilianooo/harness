@@ -225,17 +225,29 @@ $orca = (Get-Command orca.exe).Source
 Координатор после возврата проверяет привязку Run по шагу 1, затем перечитывает gate-list для того же owner Task. revise возвращает к черновику, park сохраняет материалы и останавливает Run для этой работы. Для выдачи нужен resolved/approve именно этого gate и удостоверенный Orca resolver, совпадающий с владельцем. Чат, молчание, иной gate и локальное поле approved не дают допуска.
 
 ```powershell
-py -3 -B scripts/planning_transition.py issue @argsPlan
+py -3 -B scripts/planning_transition.py issue @argsPlan --brief $briefReceipts
 ```
 
-Переход перепроверяет снимок, отчёты, назначения, owner Task и gate перед каждой записью. На Orca 1.4.272 production issue закрыт даже после approve. Сохрани отказ и передай владельцу reason. Тестовый драйвер применяется только в fixtures.
+Переход перепроверяет снимок, отчёты, назначения, owner Task, gate и квитанции Brief перед записью. На Orca 1.4.272 production issue закрыт даже после approve. Сохрани отказ и передай владельцу reason. Тестовый драйвер применяется только в fixtures.
+
+### Квитанция Brief
+
+Создай отдельный Task с JSON spec, где `role` равен `brief-compiler`, а `required_candidate` равен `sha` или `fingerprint` по утверждённому критерию приёмки. Brief повторяет этот формат кандидата в JSON результата при завершении Task через `worker_done`, например:
+
+```json
+{"card_sha256":"<sha256 точных байтов>","required_candidate":"sha","commit":{"mode":"separate","actor":"<исполнитель>","authority":"<ссылка или ID разрешения>","scope":"<границы локального коммита>"}}
+```
+
+`required_candidate` описывает выход для приёмки. Для `sha` укажи способ получения коммита (`existing`, `writer` или `separate`), исполнителя, основание и границы. Оркестратор сверяет указанное основание с действующим разрешением. Для `fingerprint` без коммита укажи `"commit":{"mode":"none"}`.
+
+Файл квитанции содержит `task_id`, `dispatch_id` и `session_id` с префиксом `orca_session_id:`. Для `issue` передавай объект таких квитанций по ID пунктов плана. Хеш для `issue` вычисляется по каноническому JSON карточки из owner spec с сортировкой ключей, ASCII-экранированием и завершающим LF. Для `check-card` передавай одну квитанцию и хешируй точные байты исполнительного spec.
 
 ### Ручная выдача через нативный task-create
 
 1. После отказа из-за отсутствия привязки resolver заново сверь текущий Run, owner Task, точный gate и его вопрос, resolved/approve, редакцию и SHA-256 байтов снимка. Проверь PASS и квитанции всех рецензентов как перед open. При изменении снимка вернись к рецензии и новому gate.
 2. Получи отдельное явное сообщение владельца в чате Orca с поручением выдать конкретные проверенные пункты по этой связке. До создания сохрани в spec каждого пункта цитату из точной квитанции gate, её идентификаторы и ссылку при наличии, дословное поручение и deep link на сообщение при наличии, иначе пару message ID / session ID. Зафиксируй Run, owner Task, gate, план, редакцию, SHA-256, ID пункта, его PASS и зависимости. Одного approve или одного сообщения недостаточно. При неясности объёма, pending, revise, park или расхождении остановись.
 3. Подготовь spec из проверенного item/card без изменения границ, критериев и риска. Перед каждым созданием сверь сохранённые квитанции и полный task-list исходного Run по ключу (Run, план, редакция, SHA-256, пункт). Единственный Task с совпадающим полным spec используй повторно. При конфликте остановись. При отсутствии Task и незавершённых запросов создай одну карточку командой `& $orca orchestration task-create --environment local --run $run --spec-file $specFile --task-title $title --json`, где $specFile и $title относятся к этому пункту. Сохрани stdout, stderr, код выхода и ID. Подтверди Task и spec в task-list. При обрыве сверь исходный запрос через request-show и восстанови его по шагу 3 выше (сверка task-create перед стартом). До устранения неопределённости повтор запрещён.
-4. Создание карточки не запускает writer. Для каждого пункта примени условия зависимостей и полный цикл шага 6. Для team push требуется отдельное разрешение владельца на точные repo/SHA.
+4. Создание карточки не запускает writer. Перед ручным `task-create` и запуском writer выполни `check-card` для точного spec исполнителя. Для каждого пункта примени условия зависимостей и полный цикл шага 6. Для team push требуется отдельное разрешение владельца на точные repo/SHA.
 
 ### Выдача после утверждённой ревизии SPEC
 
@@ -281,7 +293,7 @@ $gate = $opened.gate_id
 
 ```powershell
 $phase = Read-Host 'Метка проверки (pending или approved)'
-$json = py -3 -B scripts/planning_transition.py issue @argsPlan
+$json = py -3 -B scripts/planning_transition.py issue @argsPlan --brief $briefReceipts
 $exitCode = $LASTEXITCODE
 $files = @(if (Test-Path task_cards) { Get-ChildItem task_cards -Recurse -File | Select-Object -ExpandProperty FullName })
 [pscustomobject]@{ phase=$phase; exitCode=$exitCode; output=$json; files=$files } |

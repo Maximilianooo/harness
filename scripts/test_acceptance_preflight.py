@@ -60,6 +60,35 @@ def run():
                 assert gates == before and set(calls) <= {"task-list", "gate-list"}
                 print("PASS", name)
 
+            successor = Path(tmp) / "successor"
+            subprocess.run(["git", "worktree", "add", "-q", "--detach",
+                            str(successor), sha], check=True)
+            handoff = ["handoff", "--run", "r", "--sha", sha, "--next-worktree",
+                       str(successor), "--gate-task", "g", "--verify-task", "v"]
+
+            def handoff_case(expected, risk="T2"):
+                output = StringIO()
+                calls.clear()
+                with patch.object(subprocess, "run", cli), redirect_stderr(output), redirect_stdout(output):
+                    code = guard.main(handoff + ["--risk", risk])
+                assert code == expected, output.getvalue()
+                assert calls == ["task-list"], calls
+                if expected == 0:
+                    assert output.getvalue().splitlines() == ["sha:" + sha, "READY"]
+
+            handoff_case(0)
+            handoff_case(1, "T3")
+            unexpected = successor / "untracked"
+            unexpected.write_text("changed")
+            handoff_case(1)
+            unexpected.unlink()
+            review = reports / "v.md"
+            valid_review = review.read_text()
+            review.write_text(valid_review.replace(sha, "0" * 40))
+            handoff_case(1)
+            review.write_text(valid_review)
+            print("PASS handoff with same-SHA reviews, no owner gate, and fail-closed checks")
+
             case("open-after-both-pass", 0, "open")
             tasks[2]["status"] = "blocked"
             case("blocked-owner-before-open", 1, "open")

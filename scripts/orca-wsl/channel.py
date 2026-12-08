@@ -46,7 +46,7 @@ def main():
                     raise ValueError("action not available")
                 call = [sys.executable, str(ROOT/"bridge.py"), args.role, action,
                         "--binding", str(args.binding)]
-                if action == "read-base":
+                if action == "read-base" or (action == "edit" and "path" in request):
                     path = request.get("path")
                     if not isinstance(path, str) or not path or len(path) > 400:
                         raise ValueError("invalid input path")
@@ -54,10 +54,10 @@ def main():
                 content = request.get("content", "") if action == "edit" else ""
                 if not isinstance(content, str) or len(content.encode()) > 262144:
                     raise ValueError("invalid input")
-                completed = subprocess.run(call, input=content, capture_output=True,
-                                           text=True, timeout=145)
+                completed = subprocess.run(call, input=content.encode(), capture_output=True, timeout=145)
                 reply = {"ok": completed.returncode == 0, "exit": completed.returncode,
-                         "stdout": completed.stdout, "stderr": completed.stderr}
+                         "stdout": completed.stdout.decode(errors="replace"),
+                         "stderr": completed.stderr.decode(errors="replace")}
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
                 reply = {"ok": False, "error": str(error)}
             self.wfile.write(json.dumps(reply).encode() + b"\n")

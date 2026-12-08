@@ -12,41 +12,108 @@
       "workspace": "implementation/repo",
       "card": "inputs/implementation.md",
       "card_sha256": "<sha256>",
-      "candidate": "src/feature.py",
-      "read_base": ["README.md", "src/legacy.py"],
+      "read_base": [
+        "README.md",
+        "src/legacy.py"
+      ],
       "commands": {
-        "baseline": {"argv": ["python", "-B", "-m", "pytest", "-p", "no:cacheprovider", "tests"]},
-        "diff-check": {"argv": ["git", "diff", "--check"]},
-        "smoke": {"argv": ["python", "-B", "-c", "import src.feature"]}
+        "baseline": {
+          "argv": [
+            "python",
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "tests"
+          ]
+        },
+        "diff-check": {
+          "argv": [
+            "git",
+            "diff",
+            "--check"
+          ]
+        },
+        "smoke": {
+          "argv": [
+            "python",
+            "-B",
+            "-c",
+            "import src.feature"
+          ]
+        }
       },
-      "required_candidate_checks": ["candidate-baseline", "diff-check", "smoke"],
+      "required_candidate_checks": [
+        "candidate-baseline",
+        "diff-check",
+        "smoke"
+      ],
       "client": {
         "binary": "bin/codex",
         "code_mode_host": "bin/codex-code-mode-host",
         "profile": "profiles/codex",
-        "provider_hosts": ["chatgpt.com", "auth.openai.com"]
-      }
+        "provider_hosts": [
+          "chatgpt.com",
+          "auth.openai.com"
+        ]
+      },
+      "candidates": [
+        {
+          "path": "src/service.py",
+          "operation": "modify"
+        },
+        {
+          "path": "src/feature.py",
+          "operation": "create"
+        }
+      ],
+      "evidence": "implementation/output"
     },
     "test": {
       "title": "Write independent contract tests",
       "workspace": "test/repo",
       "card": "inputs/test.md",
       "card_sha256": "<sha256>",
-      "candidate": "tests/test_feature.py",
-      "read_base": ["README.md", "tests/test_legacy.py"],
+      "read_base": [
+        "README.md",
+        "tests/test_legacy.py"
+      ],
       "commands": {
-        "baseline": {"argv": ["python", "-B", "-m", "pytest", "-p", "no:cacheprovider", "tests"]},
+        "baseline": {
+          "argv": [
+            "python",
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "tests"
+          ]
+        },
         "focused": {
-          "argv": ["python", "-B", "-m", "pytest", "-p", "no:cacheprovider", "tests/test_feature.py"],
+          "argv": [
+            "python",
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_feature.py"
+          ],
           "exit": 2,
           "contains": "No module named 'src.feature'"
         }
       },
-      "required_candidate_checks": ["focused"],
+      "required_candidate_checks": [
+        "focused"
+      ],
       "client": {
         "binary": "bin/opencode",
         "profile": "profiles/opencode",
-        "provider_hosts": ["api.deepseek.com"],
+        "provider_hosts": [
+          "api.deepseek.com"
+        ],
         "model": "deepseek-direct/deepseek-flash",
         "api_key_env": "DEEPSEEK_API_KEY",
         "api_key_file": "credentials/deepseek",
@@ -54,12 +121,31 @@
           "deepseek-direct": {
             "name": "DeepSeek API",
             "package": "@opencode/ai/providers/openai-compatible",
-            "env": ["DEEPSEEK_API_KEY"],
-            "settings": {"baseURL": "https://api.deepseek.com/v1"},
-            "models": {"deepseek-flash": {"name": "DeepSeek Flash"}}
+            "env": [
+              "DEEPSEEK_API_KEY"
+            ],
+            "settings": {
+              "baseURL": "https://api.deepseek.com/v1"
+            },
+            "models": {
+              "deepseek-flash": {
+                "name": "DeepSeek Flash"
+              }
+            }
           }
         }
-      }
+      },
+      "candidates": [
+        {
+          "path": "tests/test_service.py",
+          "operation": "modify"
+        },
+        {
+          "path": "tests/test_feature.py",
+          "operation": "create"
+        }
+      ],
+      "evidence": "test/output"
     }
   }
 }

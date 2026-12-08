@@ -35,17 +35,22 @@ def preflight(settings):
         bridge.verify_base(role)
         if bridge.git(role, "status", "--porcelain", "--untracked-files=all"):
             raise ValueError(f"{role}: BASE workspace is dirty")
+        bridge.base_entries(role, pin_modes=True)
+        bridge.candidate_snapshot(role)
         peer = next(name for name in ROLES if name != role)
         check = """import os, socket, sys
 from pathlib import Path
 assert {l.split(':',1)[0].strip() for l in open('/proc/net/dev').readlines()[2:]} == {'lo'}
-assert not any(Path(p).exists() for p in (sys.argv[1], '/profile', '/channel', '/role-channel'))
+assert not any(Path(p).exists() for p in (sys.argv[1], sys.argv[2], '/profile', '/channel', '/role-channel'))
+assert os.access('/evidence', os.W_OK)
+assert not os.access('/work', os.W_OK)
 assert not any(k.lower().endswith('_proxy') for k in os.environ)
 with socket.socket() as sock:
     sock.settimeout(1)
     assert sock.connect_ex(('1.1.1.1',443)) != 0
 """
-        subprocess.run(offline_command(settings,role,["python","-I","-B","-c",check,str(settings.workspace(peer))]),check=True)
+        subprocess.run(offline_command(settings,role,["python","-I","-B","-c",check,str(settings.workspace(peer)),
+                                                  str(settings.evidence(peer))],evidence=True),check=True)
         print(f"{role}: BASE, card, contract and offline boundary verified")
 
 def start(settings, run):

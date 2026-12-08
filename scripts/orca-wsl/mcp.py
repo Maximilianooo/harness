@@ -12,7 +12,8 @@ TOOLS = {
     "brief": ("Read the bound role card", {}),
     "contract": ("Read the shared immutable OCR contract", {}),
     "read-base": ("Read an approved path from immutable BASE", {"path": {"type": "string"}}),
-    "edit": ("Replace the assigned Python candidate", {"content": {"type": "string"}}),
+    "edit": ("Replace an allowlisted Python candidate. Supply its exact path when multiple files are assigned.",
+             {"content": {"type": "string"}, "path": {"type": "string"}}),
     "baseline": ("Run the offline CPU baseline", {}),
     "diff-check": ("Verify the implementation diff offline", {}),
     "focused": ("Run the role's focused offline test", {}),
@@ -68,13 +69,17 @@ def main():
                 result = {"tools": [
                     {"name": name.replace("-", "_"), "description": desc,
                      "inputSchema": {"type": "object", "properties": props,
-                                     "required": list(props), "additionalProperties": False}}
+                                     "required": [key for key in props if not (name == "edit" and key == "path")], "additionalProperties": False}}
                     for name, (desc, props) in TOOLS.items()
                 ]}
             elif method == "tools/call":
                 name = request["params"]["name"].replace("_", "-")
                 arguments = request["params"].get("arguments", {})
-                if name not in TOOLS or set(arguments) != set(TOOLS[name][1]):
+                if name not in TOOLS or not isinstance(arguments, dict):
+                    raise ValueError("unapproved tool or arguments")
+                properties = TOOLS[name][1].keys()
+                required = properties - ({"path"} if name == "edit" else set())
+                if set(arguments) - properties or required - set(arguments):
                     raise ValueError("unapproved tool or arguments")
                 token, dispatch = get_channel()
                 payload = dict(arguments, token=token, dispatch=dispatch, action=name)

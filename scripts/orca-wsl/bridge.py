@@ -10,14 +10,14 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from candidate import read_file, write_file
 from offline import offline_command
-from settings import Settings
+from settings import Settings, relative_path
 
 SETTINGS = Settings()
 BASE = SETTINGS.base
 CONTRACT = SETTINGS.contract_sha256
 CARDS = {role: config["card_sha256"] for role, config in SETTINGS.roles.items()}
-CANDIDATES = {role: config["candidate"] for role, config in SETTINGS.roles.items()}
 
 def read_base(role, name):
     if name not in SETTINGS.roles[role]["read_base"]:
@@ -37,8 +37,8 @@ def verified_inputs(role):
         raise ValueError("card or contract digest mismatch")
     return card, contract
 
-def offline(role, command, stdin=None):
-    return subprocess.run(offline_command(SETTINGS, role, command),
+def offline(role, command, stdin=None, *, evidence=False):
+    return subprocess.run(offline_command(SETTINGS, role, command, evidence=evidence),
                           input=stdin, capture_output=True, timeout=120)
 
 def required(result):
@@ -61,36 +61,80 @@ def atomic(path, content):
         temp = Path(out.name)
     temp.replace(path)
 
-EDIT_PROGRAM = r"""
-import os
-from pathlib import Path
-import sys
-import tempfile
+def base_entries(role, *, pin_modes=False):
+    mode_file = SETTINGS.role_state(role) / "base-modes.json"
+    modes = json.loads(mode_file.read_text()) if mode_file.is_file() and not pin_modes else {}
+    result = {}
+    for entry in SETTINGS.candidates(role):
+        name = entry["path"]
+        tree = git(role, "--literal-pathspecs", "ls-tree", "-z", BASE, "--", name)
+        meta = None
+        if tree:
+            record, separator, checked_name = tree.rstrip(b"\0").partition(b"\t")
+            if not separator or checked_name.decode() != name:
+                raise ValueError(f"{name}: ambiguous BASE path")
+            mode, kind, oid = record.decode().split()
+            if kind != "blob" or mode not in {"100644", "100755"}:
+                raise ValueError(f"{name}: BASE is not a regular Python file")
+            content = git(role, "cat-file", "blob", oid)
+            git_mode = int(mode[-3:], 8)
+            recorded_mode = modes.get(name, git_mode)
+            if pin_modes:
+                current = read_file(SETTINGS.workspace(role), relative_path(name))
+                if current is None or current[0] != content:
+                    raise ValueError(f"{name}: BASE bytes differ from Git")
+                recorded_mode = current[1]
+            if recorded_mode & ~0o755 or bool(recorded_mode & 0o111) != bool(git_mode & 0o111):
+                raise ValueError(f"{name}: BASE file mode differs from Git")
+            meta = {"git_blob": oid, "sha256": digest(content), "mode": recorded_mode}
+        operation = entry["operation"] or ("modify" if meta else "create")
+        if (operation == "modify") != (meta is not None):
+            raise ValueError(f"{name}: {operation} does not match BASE")
+        result[name] = (operation, meta)
+    if pin_modes:
+        mode_file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        atomic(mode_file, (json.dumps({name: base["mode"] for name, (_, base) in result.items() if base})+"\n").encode())
+    return result
 
-root = Path.cwd()
-target = root / sys.argv[1]
-if target.parent.resolve(strict=True) != target.parent or target.is_symlink():
-    raise SystemExit("candidate path uses a symlink")
-if target.exists() and not target.is_file():
-    raise SystemExit("candidate path is not a regular file")
-content = sys.stdin.buffer.read(262145)
-if not content or len(content) > 262144:
-    raise SystemExit("candidate size outside limit")
-compile(content, str(target), "exec")
-with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
-    out.write(content)
-    temporary = Path(out.name)
-try:
-    os.replace(temporary, target)
-finally:
-    temporary.unlink(missing_ok=True)
-"""
+
+def candidate_snapshot(role):
+    entries = base_entries(role)
+    status = git(role, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                 "--ignored=matching", "--no-renames")
+    for record in status.split(b"\0"):
+        if not record:
+            continue
+        flags, name = record[:2], record[3:].decode()
+        if name not in entries or flags not in {b" M", b"??"}:
+            raise ValueError(f"unapproved change: {flags.decode()} {name}")
+    files = []
+    for name, (operation, base) in entries.items():
+        current = read_file(SETTINGS.workspace(role), relative_path(name))
+        if current is None and base is not None:
+            raise ValueError(f"{name}: candidate deletion forbidden")
+        candidate = None
+        state = "absent"
+        if current is not None:
+            content, mode = current
+            if mode != (base["mode"] if base else 0o644):
+                raise ValueError(f"{name}: candidate mode changed")
+            blob = required(offline(role, ["git", "hash-object", "--no-filters", "--stdin"], content))
+            candidate = {"git_blob": blob.decode().strip(), "sha256": digest(content), "mode": mode}
+            state = "unchanged" if candidate == base else "modified" if base else "created"
+        files.append(dict(path=name, operation=operation, state=state, base=base, candidate=candidate))
+    changed = [item for item in files if item["state"] in {"modified", "created"}]
+    fingerprint = digest(json.dumps(files, sort_keys=True, separators=(",", ":")).encode())
+    candidate_hash = None
+    if changed:
+        candidate_hash = changed[0]["candidate"]["sha256"] if len(files) == 1 else fingerprint
+    return files, fingerprint, candidate_hash
+
 
 def execute(role, action):
     command = SETTINGS.roles[role]["commands"][action]["argv"]
     if not isinstance(command, list) or not command or not all(isinstance(value, str) for value in command):
         raise ValueError("configured commands must be argument vectors")
-    result = offline(role, command)
+    result = offline(role, command, evidence=True)
     return dict(action=action, command=command, exit=result.returncode,
                 stdout=result.stdout.decode(errors="replace"), stderr=result.stderr.decode(errors="replace"))
 
@@ -115,15 +159,6 @@ def bind(role, binding):
     task = next((t for t in tasks if t["id"] == binding["task"]), None)
     if not task or digest(task["spec"].encode()) != CARDS[role]:
         raise ValueError("Orca task spec differs from the verified role card")
-
-def candidate_data(role):
-    name = CANDIDATES[role]
-    status = git(role, "status", "--porcelain", "--untracked-files=all", "--", name)
-    if not status:
-        return None
-    return required(offline(role, ["python", "-I", "-B", "-c",
-        "from pathlib import Path; import sys; p=Path(sys.argv[1]); "
-        "assert p.is_file() and p.resolve()==Path.cwd()/p; sys.stdout.buffer.write(p.read_bytes())", name]))
 
 def expected_result(rule, evidence):
     return evidence["exit"] == rule.get("exit", 0) and rule.get("contains", "") in (
@@ -180,32 +215,36 @@ def main():
         sys.stdout.buffer.write(read_base(role, args.path))
         return
     if action == "edit":
+        candidate_snapshot(role)
+        entries = base_entries(role)
+        name = args.path or (next(iter(entries)) if len(entries) == 1 else None)
+        if name not in entries:
+            raise ValueError("exact role candidate path required")
+        _, base = entries[name]
         content = sys.stdin.buffer.read(262145)
-        required(offline(role, ["python", "-I", "-B", "-c", EDIT_PROGRAM, CANDIDATES[role]], content))
+        write_file(SETTINGS.workspace(role), relative_path(name), content, base["mode"] if base else 0o644)
         print(digest(content))
         return
     if action in {"report", "deliver"}:
-        diff = git(role, "diff", "--binary", BASE)
-        tracked = git(role, "diff", "--name-only", "-z", BASE)
-        untracked = git(role, "ls-files", "--others", "--exclude-standard", "-z")
-        paths = {part.decode() for part in (tracked + untracked).split(b"\0") if part}
-        if paths - {CANDIDATES[role]}:
-            raise ValueError("changes outside the role card")
-        candidate = CANDIDATES[role]
-        data = candidate_data(role) if candidate in paths else None
+        files, fingerprint, candidate_hash = candidate_snapshot(role)
+        diff = git(role, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", BASE)
         actions = ["baseline", "candidate-baseline", *sorted(set(allowed) - {"baseline"})]
         results = [json.loads((logs / (name + ".json")).read_bytes())
                    for name in actions if (logs / (name + ".json")).is_file()]
         report = dict(role=role, base=BASE, card_sha256=CARDS[role], contract_sha256=CONTRACT,
                       status=git(role, "status", "--porcelain", "--untracked-files=all").decode(),
                       diff_sha256=digest(diff), diff_git_hash=required(offline(role, ["git", "hash-object", "--stdin"], diff)).decode().strip(),
-                      candidate_sha256=digest(data) if data is not None else None, evidence=results)
+                      candidate_sha256=candidate_hash, candidate_fingerprint=fingerprint,
+                      files=files, evidence=results)
         if action == "deliver":
             report["binding"] = binding
-            if data is None:
+            if candidate_hash is None:
                 raise ValueError("candidate required for delivery")
-            succeeded = verify_delivery_evidence(role, results, digest(data))
+            succeeded = verify_delivery_evidence(role, results, candidate_hash)
         target = logs / ("report-" + binding["dispatch"] + ".json" if action == "deliver" else "command-bridge-report.json")
+        diff_path = target.with_suffix(".diff")
+        atomic(diff_path, diff)
+        report["diff_artifact"] = str(diff_path)
         atomic(target, (json.dumps(report, indent=2) + "\n").encode())
         if action == "deliver":
             message = orca("send", "--type", "worker_done", "--task-id", binding["task"],
@@ -218,10 +257,13 @@ def main():
             summary["checks"] = [{"action":r["action"],"exit":r["exit"]} for r in results]
             print(json.dumps(summary))
         return
-    data = candidate_data(role)
+    _, fingerprint, candidate_hash = candidate_snapshot(role)
     evidence = execute(role, action)
-    evidence["candidate_sha256"] = digest(data) if data is not None else None
-    if action == "baseline" and data is not None:
+    if candidate_snapshot(role)[1] != fingerprint:
+        raise ValueError("candidate changed during offline verification")
+    evidence["candidate_sha256"] = candidate_hash
+    evidence["candidate_fingerprint"] = fingerprint
+    if action == "baseline" and candidate_hash is not None:
         evidence["action"] = "candidate-baseline"
     atomic(logs / (evidence["action"] + ".json"), (json.dumps(evidence, indent=2) + "\n").encode())
     matched = expected_result(allowed[action], evidence)
@@ -233,6 +275,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, OSError, SyntaxError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(64)

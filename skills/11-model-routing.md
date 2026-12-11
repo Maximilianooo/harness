@@ -23,7 +23,23 @@ Routing должен учитывать **функцию**, а не место �
 
 ## 2. Capability matrix
 
-### Согласованный стартовый профиль (2026-11-08)
+### Профиль Orca (2026-12-10)
+
+| Роль | Модель | Reasoning | Скорость Codex |
+|---|---|---|---|
+| Coordinator / Orchestrator | GPT-6.2 Sol | low | Fast |
+| Explorer / Brief | OpenCode Go DeepSeek V4.1 Flash 1017 | low | — |
+| Implementation Worker | OpenCode Go GLM-5.4 | low | — |
+| Test Worker | OpenCode Go DeepSeek V4.1 Flash 1017 | high | — |
+| Gate Checker | GPT-6 Luna в Codex | low | Fast |
+| Verifier | GPT-6.2 Astra | low | — |
+| Adversarial Verifier | OpenCode Go Grok 4.7 | high | — |
+
+Машинно-читаемый [профиль Orca](harness-orca/templates/model-routing.yaml)
+использует `variant` для OpenCode и `service_tier: fast` для Codex.
+Фактические режимы подтверждаются при запуске роли.
+
+### Стартовый профиль контроллера `scripts/harness.py` (2026-11-08)
 
 | Роль | Модель | Reasoning |
 |---|---|---|

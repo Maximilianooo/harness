@@ -1,38 +1,51 @@
-# harness-orca model routing.
-#
-# Copy to .harness-orca/model-routing.yaml and edit for the host. The
-# coordinator MUST pass the selected --agent/--model to every worker-start;
-# otherwise Orca uses one default agent/model for every role.
-#
-# Only Codex and OpenCode Go are used; no Claude subscription is required.
-# OpenCode does not support --effort, so its roles omit effort. Codex roles
-# use high.
+# Copy to .harness-orca/model-routing.yaml for Orca runs.
+# Codex uses effort and service_tier. OpenCode uses a model variant.
 
 coordinator:
-  agent: opencode
-  model: opencode-go/deepseek-v4-pro
-
-implementation-worker:
-  agent: codex
-  model: gpt-6.2-astra
-  effort: high
-
-test-worker:
   agent: codex
   model: gpt-6.2-sol
-  effort: high
+  effort: low
+  service_tier: fast
+
+orchestrator:
+  agent: codex
+  model: gpt-6.2-sol
+  effort: low
+  service_tier: fast
+
+explorer:
+  agent: opencode
+  model: opencode-go/deepseek-v4.1-flash
+  variant: low
+
+brief:
+  agent: opencode
+  model: opencode-go/deepseek-v4.1-flash
+  variant: low
+
+implementation-worker:
+  agent: opencode
+  model: opencode-go/glm-5.4
+  variant: low
+
+test-worker:
+  agent: opencode
+  model: opencode-go/deepseek-v4.1-flash
+  variant: high
 
 gate-checker:
   agent: codex
-  model: gpt-6.1-terra
-  effort: high
+  model: gpt-6-luna
+  effort: low
+  service_tier: fast
 
 verifier:
-  agent: opencode
-  model: opencode-go/gpt-6-luna
+  agent: codex
+  model: gpt-6.2-astra
+  effort: low
 
-# Также атакует ревизии спеки (W2): обязательный шаг до одобрения владельцем.
-# Семейство модели должно отличаться от семейства автора ревизии.
+# Атакующий ревизию спеки должен отличаться от её автора семейством модели.
 adversarial-verifier:
   agent: opencode
   model: opencode-go/grok-4.7
+  variant: high

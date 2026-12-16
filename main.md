@@ -8,8 +8,10 @@
 переносимые скилы. Он собран из реальной практики и сверен с инженерной
 литературой; домен, стек и имена заменяются, процедура остаётся.
 
-Первый исполняемый адаптер Codex: [`README.md`](README.md),
-[`scripts/harness.py`](scripts/harness.py). Поддерживает plan/run/apply/gates,
+Обзор поставляемых инструментов и способов запуска — в [`README.md`](README.md).
+Процесс Orca — в [`harness-orca`](skills/harness-orca/SKILL.md).
+Первый исполняемый адаптер Codex — [`scripts/harness.py`](scripts/harness.py).
+Поддерживает plan/run/apply/gates,
 но ещё не автоматический lifecycle/controller. Хуки из `templates/hooks/`
 устанавливаются вместе с `hook_policy.py`; зависимости — `requirements.txt`.
 
@@ -22,7 +24,7 @@
 
 ```
 harness/
-  README.md                    ← исполняемый адаптер: установка и команды
+  README.md                    ← обзор, навигация, запуск и проверки
   scripts/harness.py           ← plan / run / apply / gates
   tests/test_runtime.py        ← локальные regression-проверки без API
   main.md                      ← вы здесь: карта, инварианты, воркфлоу

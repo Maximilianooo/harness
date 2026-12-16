@@ -114,7 +114,7 @@ Maximilianooo/harness. [Команда владельца и формат мар
 
 - Один Task = один проверяемый результат + один worktree + один кандидат.
 - Роли — отдельные worker'ы. Ни один worker не делает две роли.
-- У каждой роли свой agent/model/effort из `.harness-orca/model-routing.yaml`.
+- Настройки каждой роли берутся из `.harness-orca/model-routing.yaml`.
   Один agent/model на все роли — только явное исключение владельца,
   записанное в status.md как `single_model_exception`.
 - Gate Checker, Verifier и Adversarial — read-only. Они пишут только свой
@@ -134,7 +134,7 @@ Maximilianooo/harness. [Команда владельца и формат мар
 - `allowed_paths` и `forbidden_paths`.
 - Команды проверки и известный baseline.
 - `commit_policy: none` для writer, test-worker и repair.
-- `model-routing.yaml` — agent/model/effort для каждой роли. Скопируй
+- `model-routing.yaml` — модель и настройки запуска каждой роли. Скопируй
   `templates/model-routing.yaml` в `.harness-orca/model-routing.yaml` и
   заполни. Не запускай все роли одной моделью по умолчанию.
 - Лимит rework, по умолчанию 3.
@@ -308,7 +308,7 @@ Gate Checker. При пересечении путей или конфликте
 - `adversarial-spec.md` — adversarial, только T3.
 - `verifier-spec.md` — verifier.
 - `owner-spec.md` — Task приёмки для decision gate (worker не запускается).
-- `model-routing.yaml` — agent/model/effort по ролям.
+- `model-routing.yaml` — модели, effort, Fast и варианты по ролям.
 
 Каждый spec самодостаточен: outcome, контекст, base, границы, acceptance,
 команды, отчёт, условия остановки. Не ссылайся на историю чата.
@@ -345,8 +345,23 @@ ORCA orchestration task-list --environment local --ready --brief --json
 ```
 
 Перед стартом открой `.harness-orca/model-routing.yaml` и возьми
-`agent/model/effort` для конкретной роли. Если для роли нет значения —
-остановись и спроси владельца; не подставляй координатора по умолчанию.
+настройки конкретной роли. Если для роли нет маршрута, остановись и уточни
+назначение. Для OpenCode Go ID `opencode-go/deepseek-v4.1-flash` в
+каталоге Orca отображается как DeepSeek V4.1 Flash 1017.
+
+- Для Codex передай `--agent`, `--model` и заданный `--effort`. Поле
+  `service_tier: fast` передаётся через настройки целевого Codex
+  (`service_tier = "fast"` или выбор Fast в сессии). В Orca
+  `worker-start` нет флага скорости.
+- Для OpenCode передай точный `--model` из каталога. Примени `variant`
+  в целевом профиле или сессии OpenCode. При запуске через
+  `opencode run` поддерживаемый флаг — `--variant <low|high>`.
+  Orca `worker-start` не принимает `--effort` для OpenCode.
+- Перед выдачей карточки сверь фактическую модель и заданные настройки
+  по квитанции или данным целевой сессии. Если способ запуска не даёт
+  применить и подтвердить настройку, зафиксируй ограничение. Переход на
+  другой доступный маршрут требует явного решения. Границы изоляции и
+  штатные квитанции Task/Dispatch сохраняются.
 
 Для writer новой карточки возьми `id title type branch name` из TASK_ID,
 заголовка Task, TYPE, BRANCH и WORKTREE. До task-create в Git Bash выполни:
@@ -372,8 +387,12 @@ orca worktree show --environment local --worktree "name:$name" --json
 именованном worktree по проверенному пути.
 
 ```bash
+model_args=(--agent "$agent" --model "$model")
+if [[ "$agent" == codex && -n "${effort:-}" ]]; then
+  model_args+=(--effort "$effort")
+fi
 start_named_writer "$id" "$title" "$type" "$branch" "$name" "$path" "$implement_id" \
-  --agent "$agent" --model "$model" --effort "$effort" --json
+  "${model_args[@]}" --json
 ```
 
 Test Worker запускается параллельно в отдельном рабочем контексте:
@@ -382,8 +401,7 @@ Test Worker запускается параллельно в отдельном 
 ORCA orchestration worker-start --environment local \
   --task <tests_id> --worktree name:<display-name>-tests \
   --agent <routing.test-worker.agent> \
-  --model <routing.test-worker.model> \
-  --effort <routing.test-worker.effort> --json
+  --model <routing.test-worker.model> --json
 ```
 
 Gate/Verifier/Adversarial идут в task worktree, каждый со своей моделью:
@@ -409,11 +427,11 @@ worktree:
 
 - writer (`implementation-worker`, `test-worker`) — `commit_policy` из spec,
   реальные `allowed_paths`/`forbidden_paths`;
-- OpenCode read-only (`verifier`, `adversarial-verifier`) — `commit_policy:
+- Роли проверки (`gate-checker`, `verifier`, `adversarial-verifier`) —
+  read-only независимо от модели. Применяй `commit_policy:
   none`, `allowed_paths: []`, `forbidden_paths` с продуктовыми путями. Тогда
-  OpenCode-guard разрешит только `.harness-orca/reports/**` и `tmp/**`;
-- Codex read-only (`gate-checker`) — та же read-only политика; Orca-watchdog
-  её только наблюдает, commit-time hooks не мешают.
+  OpenCode-guard разрешит только `.harness-orca/reports/**` и `tmp/**`.
+  Orca-watchdog для Codex наблюдает за политикой.
 
 Если хуки и плагины не установлены, файл безвреден, но enforcement остаётся
 `declared`.
@@ -432,10 +450,8 @@ worktree:
 - Gate и Verifier не должны запускаться, пока writer не закончил.
 - Независимые Task'и можно стартовать параллельно, до ~4 за один заход;
   каждый пишет в свой worktree и не пересекается по `allowed_paths`.
-- `--model` бери из routing. `--effort` передавай только если он есть в
-  routing: OpenCode не поддерживает effort, поэтому у его ролей его нет.
-  `--effort` требует `--model`. После старта проверь в квитанции effective
-  `agent` и `model`; если Orca их подменила — запиши это в status.md.
+- После старта сохрани в evidence запрошенные и фактические настройки
+  модели. Сверь семейство атакующего с семейством автора ревизии спеки.
 - Один agent/model на все роли — только `single_model_exception` владельца.
 - Task приёмки (`ROLE: owner`) worker'а не получает: он существует только
   для decision gate.
